@@ -167,8 +167,13 @@ def _compile_speech_helper(pkg_root: Path, target: str) -> Optional[Path]:
         return None
     out = pkg_root / "mac_speech_helper"
     print("编译系统端侧识别助手（mac_speech_helper）...")
-    _run(["swiftc", "-O", str(SPEECH_HELPER_SRC), "-framework", "AVFoundation", "-framework", "Speech", "-o", str(out)])
-    return out
+    try:
+        _run(["swiftc", "-O", str(SPEECH_HELPER_SRC), "-framework", "AVFoundation", "-framework", "Speech", "-o", str(out)])
+        return out
+    except Exception as exc:
+        # CI 或缺少 swiftc 的环境下降级：不阻塞整包构建，仅失去系统端侧转写能力
+        print(f"⚠ 系统端侧识别助手编译失败（已降级跳过）：{exc}")
+        return None
 
 
 def _copy_launchers(pkg_root: Path, target: str) -> None:

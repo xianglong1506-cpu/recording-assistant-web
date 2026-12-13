@@ -1555,8 +1555,8 @@ async function openRecordView() {
   populateMicDevices();
   loadWhisperStatus();
   loadInstalledRecorders();
-  // 桌面端默认使用「系统麦克风」入口（系统端侧转写，毫秒级流式）；
-  // 「在线录音」依赖本地 Whisper 引擎，桌面端 sidecar 未打包该引擎。
+  // 本机若可用「系统端侧转写」，优先使用「系统麦克风」入口（毫秒级流式）；
+  // 「在线录音」依赖本地 Whisper 引擎（faster-whisper），未安装该引擎时不可用。
   if (!_recModeAutoPicked) {
     _recModeAutoPicked = true;
     if (_isDesktopApp()) {
