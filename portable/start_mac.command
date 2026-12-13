@@ -13,6 +13,10 @@ if [ -x "$ROOT/python/bin/python3" ]; then
   PY="$ROOT/python/bin/python3"
 elif [ -x "$ROOT/python/bin/python" ]; then
   PY="$ROOT/python/bin/python"
+elif [ -x "$ROOT/../meeting-tools-venv/bin/python" ]; then
+  PY="$ROOT/../meeting-tools-venv/bin/python"
+elif [ -x "$ROOT/.venv/bin/python" ]; then
+  PY="$ROOT/.venv/bin/python"
 else
   PY="$(command -v python3)"
 fi

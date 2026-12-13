@@ -33,7 +33,24 @@ def _open_browser_later() -> None:
         pass
 
 
+def _is_already_running() -> bool:
+    import urllib.request
+    try:
+        with urllib.request.urlopen(f"{URL}/api/health", timeout=1.0) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
 def main() -> int:
+    if _is_already_running():
+        print(f"录音分析助手已在运行，直接打开：{URL}")
+        try:
+            webbrowser.open(URL)
+        except Exception:
+            pass
+        return 0
+
     env = os.environ.copy()
     env["WORKBENCH_AUTO_RESTART"] = "1"
     env.setdefault("WORKBENCH_DATA_DIR", str(ROOT / "data"))
