@@ -27,6 +27,13 @@ import zipfile
 from pathlib import Path
 from typing import List, Optional
 
+# Windows 控制台默认使用 cp1252/gbk 编码，打印中文会抛 UnicodeEncodeError；
+# 统一将 stdout/stderr 重配为 UTF-8，保证双端构建日志正常。
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
 ROOT = Path(__file__).resolve().parent.parent
 OUT_DIR = ROOT / "dist_portable"
 
