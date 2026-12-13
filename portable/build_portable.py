@@ -92,12 +92,12 @@ def _find_uv() -> str:
 
 def _standalone_root(path: Path) -> Path:
     """把 uv python find 返回的可执行文件路径或目录，统一解析为可搬迁的解释器根目录。
-    Mac/Unix 布局为 <root>/bin/python3.x；Windows 布局为 <root>/python.exe。
+    Mac/Unix 布局为 <root>/bin/python3.x；Windows 布局为 <root>/Scripts/python.exe。
     """
     p = path.resolve()
     if p.is_dir():
         return p
-    if p.parent.name == "bin":
+    if p.parent.name in ("bin", "Scripts"):
         return p.parent.parent
     return p.parent
 
@@ -117,7 +117,10 @@ def _ensure_standalone_python(uv: str) -> Path:
 
 def _python_bin(pkg_python: Path, target: str) -> Path:
     if target == "win":
-        return pkg_python / "python.exe"
+        for name in ("python.exe", "Scripts/python.exe"):
+            if (pkg_python / name).is_file():
+                return pkg_python / name
+        raise SystemExit(f"便携 Python 缺少可执行文件：{pkg_python}")
     for name in ("bin/python3", "bin/python"):
         if (pkg_python / name).is_file():
             return pkg_python / name
