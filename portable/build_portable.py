@@ -103,16 +103,29 @@ def _standalone_root(path: Path) -> Path:
 
 
 def _ensure_standalone_python(uv: str) -> Path:
-    """通过 uv 获取一个 python-build-standalone 便携解释器目录（可整体搬迁）。"""
-    find = subprocess.run([uv, "python", "find", "3.12"], capture_output=True, text=True)
-    if find.returncode == 0 and find.stdout.strip():
-        root = _standalone_root(Path(find.stdout.strip()))
-        if root.is_dir():
-            return root
-    print("  首次安装便携 Python（python-build-standalone 3.12）...")
+    """确保 python-build-standalone 3.12 已安装，并返回其真实根目录（可整体搬迁）。
+    注意：不能依赖 `uv python find`——在 Windows CI 上它可能返回 venv 的
+    Scripts\\python.exe，复制出来缺少 Lib/pyvenv.cfg，无法运行。
+    改为直接从 `uv python dir` 下 glob cpython-3.12* 并 resolve 出真实目录。"""
     _run([uv, "python", "install", "3.12"])
-    find = subprocess.run([uv, "python", "find", "3.12"], capture_output=True, text=True, check=True)
-    return _standalone_root(Path(find.stdout.strip()))
+    base_raw = subprocess.run([uv, "python", "dir"], capture_output=True, text=True, check=True)
+    base = Path(base_raw.stdout.strip())
+    candidates = sorted(base.glob("cpython-3.12*"), key=lambda p: p.name, reverse=True)
+    for c in candidates:
+        real = c.resolve()
+        if real.is_dir() and _looks_like_standalone(real):
+            return real
+    raise SystemExit(f"未在 {base} 找到可搬迁的 python-build-standalone 3.12")
+
+
+def _looks_like_standalone(root: Path) -> bool:
+    """standalone 特征：Windows 下 python.exe 在根目录，Unix 下 bin/python3 在根目录；
+    且不是 venv（venv 的 Windows 布局把 python.exe 放在 Scripts/ 下并带 pyvenv.cfg）。"""
+    if (root / "python.exe").is_file():
+        return True
+    if (root / "bin" / "python3").is_file():
+        return True
+    return False
 
 
 def _python_bin(pkg_python: Path, target: str) -> Path:
