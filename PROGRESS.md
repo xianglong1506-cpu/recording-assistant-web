@@ -1,8 +1,8 @@
 # PROGRESS.md — 录音分析助手接力进度
 
 <!-- auto:start 脚本写入，勿手改 -->
-- 序号：H007
-- 时间：2026-12-13 21:20
+- 序号：H008
+- 时间：2026-12-13 21:41
 - 分支：feat/web-unified-update
 - 交接方：WorkBuddy
 - 结论：通过
@@ -55,25 +55,35 @@ $ /Users/longxiang/.gemini/users/user1/meeting-tools-venv/bin/python -m py_compi
 17. **仓库迁移至公开新仓库 `recording-assistant-web`**：新建公开仓库承载网页版，`feat/web-unified-update` 全量推送为新仓库 `main`（36 个程序文件，零个人数据）；`web_updater.py` 的 `DEFAULT_REPO` 与 `AGENTS.md` 仓库地址已同步切换；热更新源连通性实测通过（`version.json`/`server.py`/源码 zip 匿名拉取均 HTTP 200，源码 zip 11.6MB）。
 18. **双端 CI 便携包构建跑通（`build-web.yml`）**：打 `v1.0.0` 标签触发，macOS + Windows 双端产物均构建+自检成功（Mac 65MB / Win 60.6MB）。修复了 5 个 CI 问题：① `macos-14` 已退役改为 `macos-15`；② 依赖安装改用 `uv pip --break-system-packages`（standalone Python 无 pip）；③ Windows 构建改用 `uv run --no-project`（规避 `python` 指向 Store stub）；④ `_ensure_standalone_python` 改为从 `uv python dir` glob `cpython-3.12*` 定位真 standalone（规避 Windows 上 `uv python find` 返回 venv 的 `Scripts\python.exe`）；⑤ 构建脚本与 verify 步骤统一 UTF-8 输出（规避 Windows cp1252 打印中文 UnicodeEncodeError）。新增「Verify portable package」自检步骤（校验内置 Python + 依赖导入 + 关键文件）。
 
-## 下一步
+19. **v1.0.1 图标入包 + 双端 Release**：按用户截图复刻此前深蓝均衡器图标（`portable/assets/` 下 png/ico/icns + `portable/make_app_icon.py`）；Mac 包内置 `录音助手.app`（Finder 显示「录音分析助手」），Windows 包内置 `app_icon.ico/png` 与 `创建带图标快捷方式.ps1`。双端 CI 成功，`v1.0.1` Release 已发布。注意 GitHub 把中文资产名实际存成 `_Mac_.zip` / `_Windows_.zip`（页面标签仍显示中文名），下载直链需用 ASCII 名。
+20. **v1.0.2 修复 Windows ffmpeg 缺失**：Windows 用户录音后报 `[WinError 2] 系统找不到指定的文件`，根因是便携包内没有 ffmpeg（网页版瘦身时移除了 `imageio-ffmpeg`）。`requirements-web.txt` 加回 `imageio-ffmpeg`，`server.py` 的 `_resolve_ffmpeg_bin()` 改为跨平台解析（Windows 找 `.exe`、PATH 用 `;` 分隔）；CI 自检新增 ffmpeg 存在性校验；双端 CI 成功，`v1.0.2` Release 已发布（Win 包约 104MB，多出的是 ffmpeg）。
 
-1. **Gitee 镜像端到端实测**：代码已就绪，待创建 Gitee 镜像仓库 + 配置 `WORKBENCH_GITEE_REPO` 后实测连通性。
-2. **下载并实测 Windows 便携包**：CI 已产出 `recording-assistant-web-win`（60.6MB），需在 Windows 机器双击启动验证（内置 Python 启动服务、网页端打开）。
-3. **（可选）网页版默认录音引擎**：当前 `_isDesktopApp()` 在网页版恒为 false，Mac 网页版不会自动切到「系统麦克风」入口；需后端提供系统端侧转写可用性接口后重构默认引擎选择。
+## 当前真实状态（截至 v1.0.2 / 2026-12-13 21:40）
+
+- 仓库已**公开**：`xianglong1506-cpu/recording-assistant-web`，`main` = `v1.0.2`；热更新匿名拉取（version.json / server.py / 源码 zip）均已实测 HTTP 200。早期"仓库私有匿名 404"的问题**已解决**。
+- `.github/workflows/build-web.yml` 双端 CI 已多次真实运行成功，`v1.0.0`/`v1.0.1`/`v1.0.2` 三个 Release 均已发布双端资产。
+- 本地 Mac 便携包已重建至 1.0.2：`dist_portable/recording-assistant-web-1.0.2-mac.zip`（含内置 ffmpeg、均衡器图标 App 入口）。
+- 交接校验（`node scripts/handoff.mjs check`）通过：语法检查 0 出错，工作区干净，`allowPush=false`。
+
+## 下一步（交接给 Gemini 的后续设计待办）
+
+1. **Windows 便携包真机全流程实测**：CI 已构建+自检通过，但尚未在真实 Windows 机器验证双击启动 → 内置 Python 拉起服务 → 网页端打开 → 录音转写全流程。刚修的 ffmpeg 尤其要在真机确认云端 ASR 转写可用（原报错的录音可点「一键云端 AI 重试转写」复测）。
+2. **Gitee 镜像端到端实测**：`web_updater.py` 的 `_build_sources()` 代码已就绪，待创建 Gitee 镜像仓库 + 配置 `WORKBENCH_GITEE_REPO` 后实测容灾连通性。
+3. **网页版默认录音引擎**：`_isDesktopApp()` 在网页版恒为 false，Mac 网页版不会自动切到「系统麦克风」入口；需后端提供系统端侧转写可用性接口后重构默认引擎选择。
+4. **核对 `ANTIGRAVITY_MODIFICATION_SPEC.md` 的 Task 1–5 完成情况**：该规格书较旧，部分前提已过时（其中 `?v=20261211-22` 现为 `20261213-6`、`build_app.py` 已随桌面端删除）。接手后先逐条核对实际代码，勿照旧文档直接改。
 
 ## 半成品与已知问题
 
-- **端到端热更新实测已通过**（本地模拟源），但**真实 GitHub 源当前不可用**（仓库私有，匿名 404）。
-- `portable/build_portable.py` 已在 Mac 本机实测（解压 214MB / zip 96MB、内置 Python 3.12.15 可导入全部依赖、`/api/health` 返回 ok、whisper 预热优雅跳过）；**Windows 便携包尚未构建/实测**（依赖 CI 或 Windows 机器）。
-- 新增 `.github/workflows/build-web.yml` 已通过 YAML 语法校验，但未在真实 GitHub Actions 运行（需 push + dispatch）。
-- Gitee 镜像代码已就绪（派生逻辑自测通过），但未在真实 Gitee 镜像仓库上做端到端连通性验证。
-- `app.js` 的 Tauri 桥接函数保留（web 分支仍在使用），函数名含 Desktop 属历史命名；`handoff.config.json` 的 checks 未新增 `build_portable.py`（按红线不擅自改动 checks）。
+- 端到端热更新实测已通过（本地模拟源 + 真实公开 GitHub 源）；Gitee 容灾分支代码就绪但未在真实镜像仓库验证。
+- `app.js` 的 Tauri 桥接函数保留（web 分支仍承载更新逻辑），函数名含 Desktop 属历史命名；`handoff.config.json` 的 checks 未新增 `build_portable.py`（按红线不擅自改动 checks）。
+- GitHub 中文资产名被存成 `_Mac_.zip`/`_Windows_.zip`，属已知平台行为，非缺陷。
 
 ## 被阻塞 / 待确认
 
-1. **Windows 便携包待真实 Windows 机器双击启动实测**：CI 已构建+自检通过（60.6MB），但尚未在真机验证双击启动、内置 Python 拉起服务、网页端打开全流程。
+1. Windows 真机双击启动 + 录音转写全流程实测（需 Windows 环境）。
 2. Gitee 镜像仓库尚未创建，`WORKBENCH_GITEE_REPO` 待配置。
 3. 旧仓库 `recording-analysis-assistant` 仍保留在 GitHub（含 v1.0.0 桌面端代码与 Release 资产），是否归档/删除待用户决定。
+4. 用户表述的「后面的设计」具体范围待 Gemini 与用户确认：可能指视觉规范（`DESIGN.md`）落地，或 `ANTIGRAVITY_MODIFICATION_SPEC.md` 的功能待办，或上述后续工程项。接手时宜先问清优先级。
 
 ## 决定与原因
 
