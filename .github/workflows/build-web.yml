@@ -41,6 +41,7 @@ jobs:
         shell: bash
         run: |
           set -e
+          export PYTHONIOENCODING=utf-8
           cd dist_portable
           ls -lh *.zip
           pkg=$(ls -d recording-assistant-web-*/ | head -1)
@@ -49,16 +50,16 @@ jobs:
           elif [ -f "$pkg/python/bin/python3" ]; then
             PY="$pkg/python/bin/python3"
           else
-            echo "ERROR: 未找到内置 Python"; exit 1
+            echo "ERROR: bundled python not found"; exit 1
           fi
-          echo "内置 Python: $PY"
+          echo "bundled python: $PY"
           "$PY" --version
-          "$PY" -c "import fastapi, uvicorn, numpy, docx, pypdf, openpyxl, pptx; print('依赖导入 OK')"
+          "$PY" -c "import fastapi, uvicorn, numpy, docx, pypdf, openpyxl, pptx; print('deps import OK')"
           for f in server.py web_updater.py version.json; do
-            [ -f "$pkg/$f" ] || { echo "ERROR: 缺少 $f"; exit 1; }
+            [ -f "$pkg/$f" ] || { echo "ERROR: missing $f"; exit 1; }
           done
-          [ -d "$pkg/static" ] || { echo "ERROR: 缺少 static/"; exit 1; }
-          echo "包内容完整"
+          [ -d "$pkg/static" ] || { echo "ERROR: missing static/"; exit 1; }
+          echo "package content OK"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
