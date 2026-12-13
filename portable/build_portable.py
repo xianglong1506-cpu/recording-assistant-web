@@ -125,17 +125,18 @@ def _copy_standalone_python(src: Path, dst: Path) -> None:
 
 
 def _install_deps(python_bin: Path) -> None:
+    """安装网页版依赖。用 uv pip 注入便携解释器（不依赖 python 自带 pip，
+    python-build-standalone 裸解释器不含 pip，Windows CI 上尤其如此）；
+    --break-system-packages 用于允许写入 uv 管理的 externally-managed 解释器。"""
     req = ROOT / "requirements-web.txt"
     print("安装网页版依赖（requirements-web.txt）...")
-    cmd = [
-        str(python_bin), "-m", "pip", "install",
-        "--no-warn-script-location", "--disable-pip-version-check",
+    uv = _find_uv()
+    _run([
+        uv, "pip", "install",
+        "--python", str(python_bin),
+        "--break-system-packages",
         "-r", str(req),
-    ]
-    r = subprocess.run(cmd)
-    if r.returncode != 0:
-        print("  检测到 pip 拒绝直接安装（可能 PEP 668），尝试 --break-system-packages ...")
-        subprocess.run(cmd + ["--break-system-packages"], check=True)
+    ])
 
 
 def _copy_app(pkg_root: Path) -> int:
