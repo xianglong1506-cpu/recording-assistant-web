@@ -1555,6 +1555,14 @@ async function openRecordView() {
   populateMicDevices();
   loadWhisperStatus();
   loadInstalledRecorders();
+  // 桌面端默认使用「系统麦克风」入口（系统端侧转写，毫秒级流式）；
+  // 「在线录音」依赖本地 Whisper 引擎，桌面端 sidecar 未打包该引擎。
+  if (!_recModeAutoPicked) {
+    _recModeAutoPicked = true;
+    if (_isDesktopApp()) {
+      switchRecordMode('mac');
+    }
+  }
 }
 
 function toggleRecSettingsPopover(ev) {
@@ -1569,6 +1577,7 @@ let macRecPollTimer = null;
 let macRecElapsed = 0;
 let macRecActive = false;
 let currentRecordMode = 'builtin';
+let _recModeAutoPicked = false;
 
 function updateWhisperDownloadBtn() {
   const btn = document.getElementById('btn-download-whisper');
@@ -4614,9 +4623,69 @@ function jumpToChapter(sec, title) {
 let editingActionIdx = -1;
 let addingActionItem = false;
 
+function renderSummaryWithSectionButtons(md) {
+  if (!md) return renderMarkdown(md);
+  const parts = md.split(/^###\s+/m);
+  let html = renderMarkdown(parts[0] || '');
+  for (let k = 1; k < parts.length; k++) {
+    const chunk = parts[k];
+    const nl = chunk.indexOf('\n');
+    const title = (nl >= 0 ? chunk.slice(0, nl) : chunk).trim();
+    const body = nl >= 0 ? chunk.slice(nl + 1) : '';
+    html += `<h3 class="sec-h3"><span class="sec-h3-title">${escapeHtml(title)}</span> <button type="button" class="sec-regen-btn" title="单独重新生成这一节" onclick="regenSection(this)">↻ 重新生成</button></h3>`;
+    if (body.trim()) html += renderMarkdown(body);
+  }
+  return html;
+}
+
+let sectionRegenAbort = null;
+
+async function regenSection(btn) {
+  if (!currentMeeting) return;
+  const h3 = btn ? btn.closest('h3') : null;
+  const titleSpan = h3 ? h3.querySelector('.sec-h3-title') : null;
+  const sectionTitle = titleSpan ? titleSpan.textContent.trim() : '';
+  if (!sectionTitle) { showToast('未识别小节标题'); return; }
+  if (sectionRegenAbort) { sectionRegenAbort.abort(); sectionRegenAbort = null; }
+  sectionRegenAbort = new AbortController();
+  if (btn) { btn.textContent = '生成中…'; btn.disabled = true; }
+  try {
+    const res = await fetch(`/api/meetings/${currentMeeting.id}/analyze/section`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ section_title: sectionTitle }),
+      signal: sectionRegenAbort.signal,
+    });
+    if (!res.ok) {
+      let msg = '重新生成失败';
+      try { msg = (await res.json()).detail || msg; } catch (_) {}
+      throw new Error(msg);
+    }
+    let doneMeeting = null;
+    await _readSseStream(res, {
+      onDelta: () => {},
+      onDone: (evt) => { doneMeeting = evt.meeting || null; },
+      onError: () => {},
+    });
+    if (doneMeeting) {
+      currentMeeting = doneMeeting;
+      _syncMeetingInIndex(currentMeeting);
+      renderSummaryAndActions();
+      showToast('✅ 该小节已重新生成');
+    } else {
+      showToast('未获取到更新结果', 3000);
+    }
+  } catch (e) {
+    if (e.name !== 'AbortError') showToast('重新生成失败：' + e.message, 4000);
+  } finally {
+    sectionRegenAbort = null;
+    if (btn) { btn.textContent = '↻ 重新生成'; btn.disabled = false; }
+  }
+}
+
 function renderSummaryAndActions() {
   const md = (currentMeeting.summaries || {})[activeTemplateKey] || '';
-  document.getElementById('summary-content').innerHTML = renderMarkdown(md);
+  document.getElementById('summary-content').innerHTML = renderSummaryWithSectionButtons(md);
 
   const items = currentMeeting.action_items || [];
   const wrap = document.getElementById('action-items-wrap');
@@ -6633,9 +6702,14 @@ async function _tauriInvoke(cmd, args = {}) {
 }
 
 async function _initDesktopTauriBridge() {
-  if (!_isDesktopApp()) return;
+  const isDesktop = _isDesktopApp();
   const ctrlBox = document.getElementById('desktop-app-controls');
   if (ctrlBox) ctrlBox.classList.remove('hidden');
+  const openDirBtn = document.getElementById('btn-open-desktop-data-dir');
+  if (openDirBtn) openDirBtn.classList.toggle('hidden', !isDesktop);
+  const labelEl = document.getElementById('app-update-section-label');
+  if (labelEl) labelEl.textContent = isDesktop ? '客户端版本与数据目录' : '网页版版本与在线更新';
+
   try {
     const res = await fetch('/api/app/info');
     if (res.ok) {
@@ -6644,7 +6718,13 @@ async function _initDesktopTauriBridge() {
       if (verEl && info.version) verEl.textContent = `v${info.version}`;
     }
   } catch (_) {}
-  setTimeout(() => { checkDesktopUpdate(false); }, 4000);
+
+  if (isDesktop) {
+    setTimeout(() => { checkDesktopUpdate(false); }, 4000);
+  } else {
+    // 网页版：启动不阻塞，加载后后台静默检查更新（后端严格 3 秒超时兜底）
+    setTimeout(() => { checkDesktopUpdate(false); }, 2500);
+  }
 }
 
 async function openDesktopDataDir() {
@@ -6656,25 +6736,61 @@ async function openDesktopDataDir() {
 }
 
 async function checkDesktopUpdate(manual = false) {
-  if (!_isDesktopApp()) return;
   const btn = document.getElementById('btn-check-update');
   if (manual && btn) { btn.disabled = true; btn.textContent = '检查中...'; }
   try {
-    const res = await _tauriInvoke('check_app_update');
-    if (res && res.available) {
+    if (_isDesktopApp()) {
+      const res = await _tauriInvoke('check_app_update');
+      if (res && res.available) {
+        const banner = document.getElementById('desktop-update-banner');
+        const titleEl = document.getElementById('desktop-update-title');
+        const notesEl = document.getElementById('desktop-update-notes');
+        if (titleEl) titleEl.textContent = `发现新版本 v${res.version || ''}`;
+        if (notesEl) {
+          notesEl.textContent = res.notes
+            ? `${res.notes}（你的本地会议与文档数据不会受影响）`
+            : '包含功能优化与问题修复，你的本地会议、文档与配置数据不会受影响。';
+        }
+        if (banner) banner.classList.remove('hidden');
+        if (manual) closeModal('modal-config');
+      } else if (manual) {
+        showToast('当前已是最新版本');
+      }
+      return;
+    }
+
+    // 网页版后台静默检查（3 秒超时兜底，离线不打扰）
+    const resp = await fetch('/api/web-update/check', { cache: 'no-store' });
+    if (!resp.ok) {
+      if (manual) showToast('检查更新失败，请稍后重试', 3000);
+      return;
+    }
+    const data = await resp.json();
+    const verEl = document.getElementById('desktop-app-version');
+    if (verEl && data.current_version) verEl.textContent = `v${data.current_version}`;
+    if (!data.reachable) {
+      if (manual) showToast('暂未连接到更新源，继续使用本机当前版本即可', 3200);
+      return;
+    }
+    if (data.has_update) {
       const banner = document.getElementById('desktop-update-banner');
       const titleEl = document.getElementById('desktop-update-title');
       const notesEl = document.getElementById('desktop-update-notes');
-      if (titleEl) titleEl.textContent = `发现新版本 v${res.version || ''}`;
+      const applyBtn = document.getElementById('btn-install-update');
+      if (titleEl) titleEl.textContent = `发现新版本 v${data.latest_version || ''}`;
       if (notesEl) {
-        notesEl.textContent = res.notes
-          ? `${res.notes}（你的本地会议与文档数据不会受影响）`
-          : '包含功能优化与问题修复，你的本地会议、文档与配置数据不会受影响。';
+        notesEl.textContent = data.notes
+          ? `${data.notes}（仅更新程序代码，你的本地会议、文档与配置数据不会受影响）`
+          : '仅更新程序代码，你的本地会议、文档与配置数据不会受影响。';
+      }
+      if (applyBtn) {
+        applyBtn.disabled = false;
+        applyBtn.textContent = data.auto_restart ? '一键更新并重启' : '一键更新';
       }
       if (banner) banner.classList.remove('hidden');
       if (manual) closeModal('modal-config');
     } else if (manual) {
-      showToast('当前已是最新版本');
+      showToast(`当前已是最新版本（v${data.current_version || '1.0.0'}）`);
     }
   } catch (e) {
     if (manual) showToast('检查更新失败：' + e.message, 3500);
@@ -6683,11 +6799,48 @@ async function checkDesktopUpdate(manual = false) {
   }
 }
 
+function _waitForWebServerAndReload() {
+  let attempts = 0;
+  const timer = setInterval(async () => {
+    attempts += 1;
+    try {
+      const r = await fetch('/api/health', { cache: 'no-store' });
+      if (r.ok) {
+        clearInterval(timer);
+        window.location.reload();
+      }
+    } catch (_) {
+      if (attempts >= 30) {
+        clearInterval(timer);
+        showToast('服务重启耗时较长，请手动刷新页面或重新打开启动脚本', 5000);
+      }
+    }
+  }, 1000);
+}
+
 async function installDesktopUpdate() {
   const btn = document.getElementById('btn-install-update');
   if (btn) { btn.disabled = true; btn.textContent = '正在下载更新...'; }
   try {
-    await _tauriInvoke('install_app_update');
+    if (_isDesktopApp()) {
+      await _tauriInvoke('install_app_update');
+      return;
+    }
+    const res = await fetch('/api/web-update/apply', { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      throw new Error(data.detail || '更新失败');
+    }
+    const notesEl = document.getElementById('desktop-update-notes');
+    if (data.restarting) {
+      if (btn) btn.textContent = '正在自动重启...';
+      if (notesEl) notesEl.textContent = '新版本代码已应用，正在自动重启服务并刷新页面...';
+      _waitForWebServerAndReload();
+    } else {
+      if (btn) btn.textContent = '已完成';
+      if (notesEl) notesEl.textContent = data.message || '更新完成，重新运行启动脚本即可生效。';
+      showToast(data.message || '更新完成，请重新启动服务生效', 4500);
+    }
   } catch (e) {
     showToast('更新失败：' + e.message, 4000);
     if (btn) { btn.disabled = false; btn.textContent = '立即更新并重启'; }

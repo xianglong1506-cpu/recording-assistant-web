@@ -4288,3 +4288,32 @@ mark { background: #FEF08A; color: #1D1D1F; padding: 0 2px; border-radius: 3px; 
   gap: 8px;
   margin-top: 2px;
 }
+
+/* ---- Section-level Regenerate (AI 纪要分节单独重新生成) ---- */
+.sec-h3 {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.sec-regen-btn {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border, #e5e7eb);
+  background: transparent;
+  color: var(--text-muted, #64748b);
+  cursor: pointer;
+  line-height: 18px;
+  transition: all .15s;
+  white-space: nowrap;
+}
+.sec-regen-btn:hover {
+  border-color: var(--accent, #2E6F5E);
+  color: var(--accent, #2E6F5E);
+}
+.sec-regen-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}

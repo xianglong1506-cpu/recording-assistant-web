@@ -1,0 +1,13 @@
+{
+  "protectedBranches": ["main", "master"],
+  "jsSyntax": true,
+  "checks": [
+    "node --check static/app.js",
+    "/Users/longxiang/.gemini/users/user1/meeting-tools-venv/bin/python -m py_compile server.py web_updater.py portable/start_web.py portable/pack_clean_portable.py"
+  ],
+  "allow": [],
+  "allowPush": false,
+  "blockDataFiles": false,
+  "maxFileSizeMB": 10,
+  "extraSecretPatterns": []
+}

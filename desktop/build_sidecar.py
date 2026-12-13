@@ -104,6 +104,30 @@ def main() -> None:
 
     shutil.rmtree(BUILD_TMP, ignore_errors=True)
 
+    # macOS：编译系统端侧识别助手到 binaries（供 Tauri externalBin 打包）
+    # 采用系统原生语音识别，避免在同事机器上跑 heavy 的 faster-whisper 拖垮 CPU。
+    if "darwin" in triple and (ROOT_DIR / "mac_speech_helper.swift").exists():
+        try:
+            helper_out = BINARIES_DIR / f"mac_speech_helper-{triple}"
+            print("Building mac_speech_helper:", helper_out)
+            subprocess.run(
+                [
+                    "swiftc",
+                    "-O",
+                    str(ROOT_DIR / "mac_speech_helper.swift"),
+                    "-framework",
+                    "AVFoundation",
+                    "-framework",
+                    "Speech",
+                    "-o",
+                    str(helper_out),
+                ],
+                check=True,
+            )
+            print(f"mac_speech_helper built: {helper_out}")
+        except Exception as e:
+            print(f"mac_speech_helper build skipped: {e}")
+
 
 if __name__ == "__main__":
     main()

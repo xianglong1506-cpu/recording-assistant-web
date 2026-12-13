@@ -81,7 +81,25 @@ VOICEPRINTS_PATH = DATA_DIR / "voiceprints.json"
 CHATS_PATH = DATA_DIR / "chats.json"
 _usage_lock = threading.Lock()
 _chats_lock = threading.Lock()
-APPLE_SPEECH_HELPER = BASE_DIR / "会议纪要工作台.app" / "Contents" / "MacOS" / "mac_speech_helper"
+def _resolve_speech_helper() -> Path:
+    """定位 macOS 系统端侧识别助手二进制。
+
+    - 桌面端（PyInstaller sidecar）：与 sidecar 可执行文件同目录，
+      由 Tauri externalBin 复制到 App 的 Contents/MacOS/ 下。
+    - 开发模式：项目内旧 app bundle 或项目根目录。
+    """
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent / "mac_speech_helper"
+    for cand in (
+        BASE_DIR / "会议纪要工作台.app" / "Contents" / "MacOS" / "mac_speech_helper",
+        BASE_DIR / "mac_speech_helper",
+    ):
+        if cand.is_file():
+            return cand
+    return BASE_DIR / "mac_speech_helper"
+
+
+APPLE_SPEECH_HELPER = _resolve_speech_helper()
 
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 MEETINGS_DIR.mkdir(parents=True, exist_ok=True)
@@ -3147,6 +3165,11 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+try:
+    from web_updater import register_web_update_routes
+    register_web_update_routes(app, BASE_DIR, APP_VERSION)
+except Exception as _wu_err:
+    print(f"[web_updater] skip registration: {_wu_err}", file=sys.stderr, flush=True)
 
 
 def _recover_stale_processing_meetings() -> int:
@@ -3177,10 +3200,23 @@ def _recover_stale_processing_meetings() -> int:
     return recovered
 
 
+def _warmup_whisper_model() -> None:
+    """后台预热默认本地 Whisper 模型，避免首次实时转写触发冷加载超时。"""
+    try:
+        get_whisper_model(DEFAULT_WHISPER_MODEL)
+        print("[whisper] 本地转写模型预热完成", file=sys.stderr, flush=True)
+    except Exception as e:  # 桌面端轻量 sidecar 无 faster-whisper 时静默降级
+        print(f"[whisper] 模型预热跳过（转写时按需加载）: {e}", file=sys.stderr, flush=True)
+
+
 @app.on_event("startup")
 def _startup():
     ensure_demo_meeting()
     _recover_stale_processing_meetings()
+    try:
+        threading.Thread(target=_warmup_whisper_model, daemon=True).start()
+    except Exception:
+        pass
 
 
 @app.get("/api/health")
@@ -4040,12 +4076,17 @@ def api_import_mac_voice_memo(background_tasks: BackgroundTasks, body: VoiceMemo
 
 
 @app.post("/api/transcribe-chunk")
-async def api_transcribe_chunk(
+def api_transcribe_chunk(
     file: UploadFile = File(...),
     whisper_model: str = Form(DEFAULT_WHISPER_MODEL),
 ):
-    """Real-time chunk transcription for the built-in in-app recorder."""
-    raw = await file.read()
+    """Real-time chunk transcription for the built-in in-app recorder.
+
+    刻意使用同步 endpoint：FastAPI 会将其放入线程池执行，使 CPU 密集的
+    faster-whisper 模型加载/推理不再阻塞事件循环。此前 async 版本在此同步
+    调用会冻结整个 event loop，导致前端请求超时并报 "Load failed"。
+    """
+    raw = file.file.read()
     if len(raw) < 1000:
         return {"text": "", "model_used": _whisper_model_name}
 
@@ -7108,6 +7149,114 @@ def api_analyze_meeting_stream(meeting_id: str, body: AnalyzeRequest):
 
     return StreamingResponse(
         _event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+class AnalyzeSectionRequest(BaseModel):
+    section_title: str
+    custom_prompt: str = ""
+
+
+def _replace_summary_section(summary_md: str, section_title: str, new_content: str) -> Optional[str]:
+    """用新内容替换纪要中指定小节（从该标题行到下一个标题行之间），找不到返回 None。"""
+    lines = summary_md.splitlines()
+    needle = section_title.strip().lstrip("#").strip()
+    start = None
+    for i, ln in enumerate(lines):
+        s = ln.strip()
+        if s.startswith("#") and needle and needle in s:
+            start = i
+            break
+    if start is None:
+        return None
+    end = len(lines)
+    for j in range(start + 1, len(lines)):
+        if lines[j].strip().startswith("#"):
+            end = j
+            break
+    new_lines = new_content.strip().splitlines()
+    return "\n".join(lines[:start] + new_lines + lines[end:])
+
+
+@app.post("/api/meetings/{meeting_id}/analyze/section")
+def api_analyze_section(meeting_id: str, body: AnalyzeSectionRequest):
+    """针对纪要中的某个小节单独重新生成（保留其他小节不变），SSE 流式返回。"""
+    m = load_meeting(meeting_id)
+    if not m:
+        raise HTTPException(status_code=404, detail="会议不存在")
+    cfg = load_config()
+    if not _has_llm_configured(cfg):
+        raise HTTPException(status_code=400, detail="请先在「API 模型配置」中填写 API Key")
+    transcript_text = build_transcript_text(m, max_chars=90000, include_notes=True)
+    if not transcript_text:
+        raise HTTPException(status_code=400, detail="当前记录暂无可供分析的转写内容")
+    section_title = (body.section_title or "").strip()
+    if not section_title:
+        raise HTTPException(status_code=400, detail="缺少要重新生成的小节标题")
+
+    arch = detect_meeting_archetype((m.get("title") or "").strip(), m.get("category", ""), m.get("segments"))
+    src_type = _resolve_transcript_source(m)
+    policy = _anchor_policy(src_type)
+    tpl_key = m.get("active_template") or arch["key"]
+    current_summary = (m.get("summaries") or {}).get(tpl_key, "")
+
+    has_time_axis = src_type != "plain_text"
+    anchor_rule = (
+        f"锚点等级：{policy['tier']}（来源 {src_type}）。关键结论、痛点与拍板决议必须在句尾标注 {policy['format']} 以便溯源。"
+        if has_time_axis
+        else "锚点等级：无轴（plain_text）。严禁出现任何 [MM:SS] 或 ≈[MM:SS] 时间戳，统一用「段 N」引用原文。"
+    )
+    sys_content = (
+        "你是资深的中文企业会议纪要与管理咨询分析专家。请针对用户指定的小节，基于逐字稿重新生成该小节的 Markdown 内容。\n"
+        "要求：1) 保留该小节的标题行（使用 ### 标题，标题文字与用户给的小节标题一致）；"
+        "2) 只输出这一小节的内容，不要输出其他小节、不要输出整篇结构、不要输出开头结语；"
+        "3) 信息高密度、结论先行；4) 严禁编造未出现的金额、日期、人名、科目编码或操作步骤，不确定项写入该小节内的「待确认」点。"
+        + anchor_rule
+        + _skill_directive_block()
+    )
+    custom_block = (
+        f"\n【用户自定义要求（在安全底线前提下优先满足）】\n{body.custom_prompt.strip()}\n"
+        if (body.custom_prompt or "").strip()
+        else ""
+    )
+    messages = [
+        {"role": "system", "content": sys_content},
+        {
+            "role": "user",
+            "content": (
+                f"【标题】{m.get('title', '')}\n"
+                f"【要重新生成的小节标题】{section_title}\n"
+                f"【当前纪要全文（仅供上下文参考，便于衔接风格与避免重复）】\n{current_summary[:6000]}\n"
+                f"{custom_block}\n"
+                f"【逐字稿/资料】\n{transcript_text}"
+            ),
+        },
+    ]
+
+    def _section_stream() -> Iterator[str]:
+        parts: List[str] = []
+        try:
+            for chunk in call_llm_stream(messages, cfg=cfg, max_tokens=2048):
+                if chunk:
+                    parts.append(chunk)
+                    yield f"data: {json.dumps({'type': 'delta', 'content': chunk}, ensure_ascii=False)}\n\n"
+        except Exception as e:
+            yield f"data: {json.dumps({'type': 'error', 'detail': str(e)}, ensure_ascii=False)}\n\n"
+            return
+        new_section = "".join(parts).strip()
+        latest = load_meeting(meeting_id)
+        if new_section and latest:
+            new_summary = _replace_summary_section(current_summary, section_title, new_section)
+            if new_summary:
+                latest.setdefault("summaries", {})[tpl_key] = new_summary
+                enforce_v2_quality_gates(latest)
+                save_meeting(meeting_id, latest)
+        yield f"data: {json.dumps({'type': 'done', 'section_title': section_title, 'section_md': new_section, 'meeting': load_meeting(meeting_id)}, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        _section_stream(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

@@ -24,12 +24,25 @@
 ---
 
 ## 三、日常如何给同事推送新版本
-1. 更新版本号：将 `desktop/src-tauri/tauri.conf.json`、`desktop/package.json`、`desktop/src-tauri/Cargo.toml` 及 `server.py` (`APP_VERSION`) 中的版本号同步改为新版（如 `1.0.1`）。
-2. 打标签并推送：
-   ```bash
-   git add .
-   git commit -m "release: v1.0.1"
-   git tag v1.0.1
-   git push origin main --tags
-   ```
-3. GitHub Actions 将在约 5–8 分钟内自动完成双端构建并更新 `latest.json`。同事打开「录音分析助手」即可收到更新弹窗，点一下 **「立即更新并重启」** 即可完成升级！
+
+推荐使用一键发版脚本（自动同步 4 处版本号、跑语法检查、并做发布前安全校验）：
+
+```bash
+./desktop/release.sh 1.0.1 "本次更新内容说明"
+```
+
+脚本依次执行：
+1. 自动同步 4 处版本号（`server.py` / `desktop/package.json` / `tauri.conf.json` / `Cargo.toml`）。
+2. 语法与编译检查（`node --check` + `py_compile`）。
+3. **发布前安全校验**：打印完整待发布文件清单，检测敏感文件与根目录个人文件，命中即中止（撤销暂存，不提交、不推送）。
+4. 人工确认（输入 `y` 才继续；可用 `--yes` 跳过确认）。
+
+其它用法：
+
+```bash
+./desktop/release.sh --check 1.0.1   # 仅校验：打印清单+敏感检测，不修改文件、不提交、不推送
+```
+
+> 安全红线：`.gitignore` 已屏蔽 `data/`、`models/`、`config.json`、`*.key`、`*.pem`、`.env`、安装包产物，以及项目根目录下的个人文件（办公文档/音视频/图片/压缩包等）。请勿修改或绕过这些规则；个人文件请放入 `data/` 目录或项目根目录之外。
+
+完成后，GitHub Actions 将在约 5–8 分钟内自动完成双端构建并更新 `latest.json`。同事打开「录音分析助手」即可收到更新弹窗，点一下 **「立即更新并重启」** 即可完成升级！

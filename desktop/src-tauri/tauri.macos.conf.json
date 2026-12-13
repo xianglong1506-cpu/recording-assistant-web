@@ -1,0 +1,8 @@
+{
+  "bundle": {
+    "externalBin": [
+      "binaries/workbench-server",
+      "binaries/mac_speech_helper"
+    ]
+  }
+}
