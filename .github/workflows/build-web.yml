@@ -35,7 +35,7 @@ jobs:
           python-version: "3.12"
 
       - name: Build portable package
-        run: python portable/build_portable.py
+        run: uv run --no-project python portable/build_portable.py
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
