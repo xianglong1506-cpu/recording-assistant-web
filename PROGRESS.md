@@ -52,14 +52,14 @@ $ /Users/longxiang/.gemini/users/user1/meeting-tools-venv/bin/python -m py_compi
 14. **双端 CI 构建 workflow（`.github/workflows/build-web.yml`）**：macos-14 + windows-latest 双 runner，astral-sh/setup-uv 装 Python 3.12，运行 `portable/build_portable.py` 产出便携包 zip 并上传 artifact；触发方式为 workflow_dispatch 或 v* 标签。
 15. **build_portable.py 容错增强**：`_compile_speech_helper` 编译失败降级跳过（CI 或缺少 swiftc 环境不阻塞整包构建），仅失去系统端侧转写能力。
 16. **Tauri 桥接死代码评估与最小清理**：保留 `checkDesktopUpdate`/`installDesktopUpdate` 等函数（web 分支仍承载更新逻辑，函数名含 Desktop 属历史命名，删除有连锁风险）；仅修正 1558-1559 过时注释。
+17. **仓库迁移至公开新仓库 `recording-assistant-web`**：新建公开仓库承载网页版，`feat/web-unified-update` 全量推送为新仓库 `main`（36 个程序文件，零个人数据）；`web_updater.py` 的 `DEFAULT_REPO` 与 `AGENTS.md` 仓库地址已同步切换；热更新源连通性实测通过（`version.json`/`server.py`/源码 zip 匿名拉取均 HTTP 200，源码 zip 11.6MB）。
 
 ## 下一步
 
-1. **（最高优先级，需用户决策）仓库公开性**：当前 GitHub 仓库为私有，导致热更新匿名拉取（raw.githubusercontent.com）与便携包匿名分发均返回 404。需用户确认是否将仓库改回公开，或改用带认证的更新源 / 分发方式。
-2. **合并 feat 分支到 main**：`feat/web-unified-update` 尚未推送/合并，main 仍为 v1.0.0（桌面端时代），热更新依赖的 `version.json` 未出现在 main 分支。需用户确认后推送/合并（当前 allowPush=false）。
-3. **Windows 便携包构建**：CI workflow（`build-web.yml`）已就绪，推送 + 手动 dispatch 后即可在 windows runner 产出；或在本机 Windows 机器运行 `python portable/build_portable.py`。
-4. **Gitee 镜像端到端实测**：代码已就绪，待创建 Gitee 镜像仓库 + 配置 `WORKBENCH_GITEE_REPO` 后实测连通性。
-5. **（可选）网页版默认录音引擎**：当前 `_isDesktopApp()` 在网页版恒为 false，Mac 网页版不会自动切到「系统麦克风」入口；需后端提供系统端侧转写可用性接口后重构默认引擎选择。
+1. **打 v1.0.0 标签触发双端 CI 便携包构建**：`build-web.yml` 由 `v*` 标签触发，推送标签后 macOS + Windows 双 runner 自动产出便携包 zip；随后验证 artifact 下载与匿名分发。
+2. **Windows 便携包实测**：CI 产出后确认 Windows 便携包可在 Windows 机器双击启动、内置 Python 可用。
+3. **Gitee 镜像端到端实测**：代码已就绪，待创建 Gitee 镜像仓库 + 配置 `WORKBENCH_GITEE_REPO` 后实测连通性。
+4. **（可选）网页版默认录音引擎**：当前 `_isDesktopApp()` 在网页版恒为 false，Mac 网页版不会自动切到「系统麦克风」入口；需后端提供系统端侧转写可用性接口后重构默认引擎选择。
 
 ## 半成品与已知问题
 
@@ -71,10 +71,9 @@ $ /Users/longxiang/.gemini/users/user1/meeting-tools-venv/bin/python -m py_compi
 
 ## 被阻塞 / 待确认
 
-1. **（新，最高优先级）仓库公开性**：GitHub 仓库当前匿名访问 404（私有），SSH 可访问。热更新匿名拉取与便携包匿名分发均依赖公开仓库，需用户确认是否改回公开。
-2. **（新）feat 分支未推送/合并**：远端仅有 `main`（v1.0.0），`feat/web-unified-update`（含 `version.json`/`web_updater.py` 等热更新代码）未推送，需用户确认后推送/合并。
-3. Gitee 镜像仓库尚未创建，`WORKBENCH_GITEE_REPO` 待配置。
-4. Windows 便携包待 CI（push + dispatch）或 Windows 机器构建。
+1. **（新）Windows 便携包待 CI 构建 + Windows 机器实测**：Mac 本机已实测通过，Windows 需 CI（push 标签）或 Windows 机器构建与双击启动验证。
+2. Gitee 镜像仓库尚未创建，`WORKBENCH_GITEE_REPO` 待配置。
+3. 旧仓库 `recording-analysis-assistant` 仍保留在 GitHub（含 v1.0.0 桌面端代码与 Release 资产），是否归档/删除待用户决定。
 
 ## 决定与原因
 
