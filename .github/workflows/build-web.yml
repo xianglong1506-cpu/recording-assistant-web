@@ -67,3 +67,55 @@ jobs:
           name: recording-assistant-web-${{ matrix.target }}
           path: dist_portable/*.zip
           if-no-files-found: error
+
+  # 打 v* 标签时，把双端便携包上传为该标签的 Release 公开资产，
+  # 同事可从 Releases 页面直接下载（无需登录、无 90 天过期限制）。
+  release:
+    name: publish-release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download mac package
+        uses: actions/download-artifact@v4
+        with:
+          name: recording-assistant-web-mac
+          path: assets
+
+      - name: Download win package
+        uses: actions/download-artifact@v4
+        with:
+          name: recording-assistant-web-win
+          path: assets
+
+      - name: Rename assets for download
+        shell: bash
+        run: |
+          cd assets
+          mac=$(ls *-mac.zip 2>/dev/null | head -1)
+          win=$(ls *-win.zip 2>/dev/null | head -1)
+          [ -n "$mac" ] || { echo "ERROR: mac package not found"; exit 1; }
+          [ -n "$win" ] || { echo "ERROR: win package not found"; exit 1; }
+          mv "$mac" "录音助手_Mac_便携包.zip"
+          mv "$win" "录音助手_Windows_便携包.zip"
+          ls -lh
+
+      - name: Create Release and upload assets
+        uses: softprops/action-gh-release@v2
+        with:
+          name: 录音助手 ${{ github.ref_name }}
+          body: |
+            ## 录音助手 ${{ github.ref_name }}（网页版便携包）
+
+            解压即用，内置 Python，无需安装。双击启动脚本即可运行。
+
+            - **Mac**：下载 `录音助手_Mac_便携包.zip` → 解压 → 双击 `start_mac.command`
+            - **Windows**：下载 `录音助手_Windows_便携包.zip` → 解压 → 双击 `start_windows.bat`
+
+            首次启动请配置 API Key（见包内说明）；录音、文档与 API Key 均存本机，不会上传。
+          files: |
+            assets/录音助手_Mac_便携包.zip
+            assets/录音助手_Windows_便携包.zip
+          fail_on_unmatched_files: true
