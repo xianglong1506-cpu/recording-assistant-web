@@ -27,7 +27,7 @@ from typing import Any, Dict, List, Tuple
 
 from fastapi import FastAPI, HTTPException
 
-DEFAULT_REPO = "xianglong1506-cpu/recording-analysis-assistant"
+DEFAULT_REPO = "xianglong1506-cpu/recording-assistant-web"
 DEFAULT_BRANCH = "main"
 # Gitee 镜像默认留空（未配置则不启用）。配置后作为国内容灾源，格式如 "用户名/仓库名"。
 DEFAULT_GITEE_REPO = ""

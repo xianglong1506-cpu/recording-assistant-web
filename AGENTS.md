@@ -3,7 +3,7 @@
 ## 一、项目定位与当前架构决策
 
 - **本地路径**：`/Users/longxiang/.gemini/users/user1/meeting-workbench`
-- **GitHub 仓库**：`xianglong1506-cpu/recording-analysis-assistant`（公开仓库，`main` 分支）
+- **GitHub 仓库**：`xianglong1506-cpu/recording-assistant-web`（公开仓库，`main` 分支）
 - **Python 虚拟环境**：`/Users/longxiang/.gemini/users/user1/meeting-tools-venv/bin/python`
 - **最新架构方向（2026-12-13 拍板）**：
   - **取消桌面端（Tauri / Sidecar）打包路线**，统一改为 **Mac & Windows 通用本地网页端**。
