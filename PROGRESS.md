@@ -53,13 +53,13 @@ $ /Users/longxiang/.gemini/users/user1/meeting-tools-venv/bin/python -m py_compi
 15. **build_portable.py 容错增强**：`_compile_speech_helper` 编译失败降级跳过（CI 或缺少 swiftc 环境不阻塞整包构建），仅失去系统端侧转写能力。
 16. **Tauri 桥接死代码评估与最小清理**：保留 `checkDesktopUpdate`/`installDesktopUpdate` 等函数（web 分支仍承载更新逻辑，函数名含 Desktop 属历史命名，删除有连锁风险）；仅修正 1558-1559 过时注释。
 17. **仓库迁移至公开新仓库 `recording-assistant-web`**：新建公开仓库承载网页版，`feat/web-unified-update` 全量推送为新仓库 `main`（36 个程序文件，零个人数据）；`web_updater.py` 的 `DEFAULT_REPO` 与 `AGENTS.md` 仓库地址已同步切换；热更新源连通性实测通过（`version.json`/`server.py`/源码 zip 匿名拉取均 HTTP 200，源码 zip 11.6MB）。
+18. **双端 CI 便携包构建跑通（`build-web.yml`）**：打 `v1.0.0` 标签触发，macOS + Windows 双端产物均构建+自检成功（Mac 65MB / Win 60.6MB）。修复了 5 个 CI 问题：① `macos-14` 已退役改为 `macos-15`；② 依赖安装改用 `uv pip --break-system-packages`（standalone Python 无 pip）；③ Windows 构建改用 `uv run --no-project`（规避 `python` 指向 Store stub）；④ `_ensure_standalone_python` 改为从 `uv python dir` glob `cpython-3.12*` 定位真 standalone（规避 Windows 上 `uv python find` 返回 venv 的 `Scripts\python.exe`）；⑤ 构建脚本与 verify 步骤统一 UTF-8 输出（规避 Windows cp1252 打印中文 UnicodeEncodeError）。新增「Verify portable package」自检步骤（校验内置 Python + 依赖导入 + 关键文件）。
 
 ## 下一步
 
-1. **打 v1.0.0 标签触发双端 CI 便携包构建**：`build-web.yml` 由 `v*` 标签触发，推送标签后 macOS + Windows 双 runner 自动产出便携包 zip；随后验证 artifact 下载与匿名分发。
-2. **Windows 便携包实测**：CI 产出后确认 Windows 便携包可在 Windows 机器双击启动、内置 Python 可用。
-3. **Gitee 镜像端到端实测**：代码已就绪，待创建 Gitee 镜像仓库 + 配置 `WORKBENCH_GITEE_REPO` 后实测连通性。
-4. **（可选）网页版默认录音引擎**：当前 `_isDesktopApp()` 在网页版恒为 false，Mac 网页版不会自动切到「系统麦克风」入口；需后端提供系统端侧转写可用性接口后重构默认引擎选择。
+1. **Gitee 镜像端到端实测**：代码已就绪，待创建 Gitee 镜像仓库 + 配置 `WORKBENCH_GITEE_REPO` 后实测连通性。
+2. **下载并实测 Windows 便携包**：CI 已产出 `recording-assistant-web-win`（60.6MB），需在 Windows 机器双击启动验证（内置 Python 启动服务、网页端打开）。
+3. **（可选）网页版默认录音引擎**：当前 `_isDesktopApp()` 在网页版恒为 false，Mac 网页版不会自动切到「系统麦克风」入口；需后端提供系统端侧转写可用性接口后重构默认引擎选择。
 
 ## 半成品与已知问题
 
@@ -71,7 +71,7 @@ $ /Users/longxiang/.gemini/users/user1/meeting-tools-venv/bin/python -m py_compi
 
 ## 被阻塞 / 待确认
 
-1. **（新）Windows 便携包待 CI 构建 + Windows 机器实测**：Mac 本机已实测通过，Windows 需 CI（push 标签）或 Windows 机器构建与双击启动验证。
+1. **Windows 便携包待真实 Windows 机器双击启动实测**：CI 已构建+自检通过（60.6MB），但尚未在真机验证双击启动、内置 Python 拉起服务、网页端打开全流程。
 2. Gitee 镜像仓库尚未创建，`WORKBENCH_GITEE_REPO` 待配置。
 3. 旧仓库 `recording-analysis-assistant` 仍保留在 GitHub（含 v1.0.0 桌面端代码与 Release 资产），是否归档/删除待用户决定。
 
