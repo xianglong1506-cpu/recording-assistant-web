@@ -1,10 +1,10 @@
 # PROGRESS.md — 录音分析助手接力进度
 
 <!-- auto:start 脚本写入，勿手改 -->
-- 序号：H001
-- 时间：2026-12-13 18:41
+- 序号：H002
+- 时间：2026-12-13 18:59
 - 分支：feat/web-unified-update
-- 交接方：Gemini
+- 交接方：WorkBuddy
 - 结论：通过
 - JS 语法检查：2 个文件，0 个出错
 - node --check static/app.js：退出码 0
@@ -40,34 +40,36 @@ $ /Users/longxiang/.gemini/users/user1/meeting-tools-venv/bin/python -m py_compi
    - `node --check static/app.js` → `JS_OK`
    - `py_compile server.py web_updater.py portable/start_web.py portable/pack_clean_portable.py desktop/build_sidecar.py` → `PY_OK`
 
+6. **删除旧桌面端产物（已确认删除）**：移除 `desktop/`（Tauri/sidecar 全部源码）、`.github/workflows/release.yml`、旧打包脚本 `build_app.py`、旧安装包 `录音分析助手_1.0.0_x64安装包.exe` 与旧应用包 `会议纪要工作台.app`；保留 `mac_speech_helper.swift`（系统端侧转写仍依赖）。共 74 文件、12479 行删除。
+7. **便携依赖清单 `requirements-web.txt`**：仅含网页版必需依赖（fastapi/uvicorn/pydantic/python-multipart/python-docx/numpy/pypdf/openpyxl/python-pptx），去掉 pyinstaller 与 faster-whisper 等桌面端重依赖。
+8. **热更新多源容灾（`web_updater.py`）**：`_build_sources()` 支持 GitHub（优先）+ Gitee 镜像（`WORKBENCH_GITEE_REPO` 配置启用）+ custom 覆盖源；`_fetch_remote_manifest` 返回 (manifest, kind)，`_build_zip_url` 按命中源派生对应源码压缩包地址；保持单源 3 秒超时静默降级。
+9. **内置便携 Python 组装脚本（`portable/build_portable.py`）**：基于 uv/python-build-standalone 组装当前平台便携 Python + 预装依赖 + 白名单拷贝程序代码 + Mac 编译 `mac_speech_helper` + 双击启动脚本，产出纯净绿色包（零个人数据）。
+10. **双击启动器**：`portable/start_mac.command`（LF+可执行）与 `portable/start_windows.bat`（CRLF+UTF-8），自动定位包根目录、优先内置 Python、回退系统 Python。
+11. **白名单与文案清理**：`pack_clean_portable.py` 白名单纳入新启动器与 `requirements-web.txt`；修复 `manual.html`/`app.js`/`mac_speech_helper.swift` 中旧应用名「会议纪要工作台」引用；旧文档重写为 `网页版使用说明.md`；`?v=` 递增至 `20261213-5`。
+
 ## 下一步
 
-1. **完善 Mac & Windows 双端「双击一键启动」封装（优先）**
-   - 为 Windows 用户补充双击启动脚本（调用内置便携 Python 或系统 Python 运行 `portable/start_web.py`）以及首次一键安装依赖脚本（自动配置国内 pip 镜像源安装 `requirements`）；为 Mac 用户补充双击启动脚本。
-   - **验收标准**：在 Mac 本机实测运行启动脚本可正常打开本地 `127.0.0.1:8765` 页面，且不依赖手动敲命令；Windows 启动脚本使用 CRLF 换行与 UTF-8 编码，并同步纳入 `portable/pack_clean_portable.py` 白名单。
-2. **清理或降级桌面端残留文案与入口（删除文件前需先征得用户同意）**
-   - 检查 `static/index.html`、`static/app.js`、`static/manual.html`、`Windows安装使用说明.md` 中仍指向桌面端安装包的描述，统一改为「Mac / Windows 通用网页版 + 一键热更新」指引。
-   - 询问用户是否保留 `desktop/` 目录和 `.github/workflows/release.yml` 作为归档，或确认后移除。
-   - **验收标准**：界面和文档不再误导用户下载桌面安装包；修改 `static/` 后同步递增 `static/index.html` 两处 `?v=` 版本号并通过 `node --check static/app.js`。
-3. **完善国内网络热更新加速与端到端自测**
-   - 验证从公开 GitHub 仓库拉取 `version.json` 与源码压缩包的连通性；如国内直连较慢，在 `web_updater.py` 中增加可配置的多源容灾（如公司内网或 Gitee 镜像地址列表），并保持单源 3 秒超时不阻塞。
-   - 在本地模拟 `version.json` 版本号递增（如 `1.0.0` → `1.0.1`），实测端到端「后台静默弹出提示 → 一键更新 → 退出码 42 自动重启 → 页面自动刷新 → `data/` 与 `config.json` 完好无损」。
-   - **验收标准**：实测日志证明更新前后 `data/` 与 `config.json` 内容完全不变，且服务自动重启后页面显示新版本号。
+1. **Windows 便携包构建与实测（优先）**：`portable/build_portable.py` 需在 Windows 机器（或 CI 的 windows runner）上运行以产出 Windows 便携包；Mac 本机已实测通过，Windows 端尚未实测。
+2. **Gitee 镜像端到端实测**：在 Gitee 创建镜像仓库并配置 `WORKBENCH_GITEE_REPO`，实测国内网络下热更新的连通性（version.json 拉取 + 源码包下载）。
+3. **端到端热更新实测**：本地模拟 `version.json` 递增，实测「后台静默弹窗 → 一键更新 → 退出码 42 自动重启 → 页面自动刷新 → `data/` 与 `config.json` 完好」全链路。
+4. **清理残留死代码（可选，低优先级）**：`app.js` 中 Tauri 桥接（`_initDesktopTauriBridge` / `checkDesktopUpdate` / `installDesktopUpdate`）及「桌面端 sidecar」注释在网页版下已失效，可择机清理；`DESIGN.md` 标题仍含「Apple Minimalist」字样。
 
 ## 半成品与已知问题
 
-- `web_updater.py` 与前端一键更新逻辑已通过语法校验，但尚未在真实本机运行 `uvicorn` + 远端 GitHub 仓库做端到端热更新重启实测（受限于上一棒环境无法联网）。
-- `portable/` 目前仅包含跨平台 `start_web.py` 与 `pack_clean_portable.py`，尚未补充 Windows 与 Mac 双击启动脚本（上一棒环境策略限制直接创建批处理脚本）。
-- `scripts/handoff.mjs` 尚未复制到仓库根目录（上一棒环境无权限读取全局技能目录）。
-- 工作区中还包含切换方向前的若干桌面端改动（`desktop/RELEASE_GUIDE.md`、`desktop/build_sidecar.py`、`desktop/release.sh`、`desktop/src-tauri/Info.plist`、`desktop/src-tauri/tauri.macos.conf.json`、`Windows安装使用说明.md`），需由 WorkBuddy 与用户确认保留还是清理。
+- `portable/build_portable.py` 已在 Mac 本机实测：成功组装便携包（解压 214MB / zip 96MB）、内置 Python 3.12.15 可导入全部依赖、编译系统端侧助手、`/api/health` 返回 ok、whisper 预热优雅跳过（无 faster_whisper）；**Windows 便携包尚未构建/实测**。
+- Gitee 镜像代码已就绪（派生逻辑自测通过），但未在真实 Gitee 镜像仓库上做端到端连通性验证。
+- `app.js` 保留的 Tauri 桥接死代码（web 模式下 no-op）未清理，属低优先级、不影响功能。
+- `handoff.config.json` 的 checks 未新增 `portable/build_portable.py`（按红线不擅自改动 checks）；该文件已在本轮由人工 `py_compile` 验证。
 
 ## 被阻塞 / 待确认
 
-1. **是否删除旧桌面端目录与工作流**：`desktop/` 目录、`.github/workflows/release.yml`、根目录旧安装包与旧应用包是否需要清理？（按红线，删除前必须先经用户确认。）
-2. **热更新源策略**：同事电脑是否可稳定访问公开 GitHub 仓库，还是需要同步配置 Gitee / 公司内网共享盘作为备用更新源？
-3. **Windows 首次分发形态**：发给同事的 Windows 绿色包是否需要内置 Python 嵌入式运行时（约 60–100 MB，解压即用免装 Python），还是要求同事先装 Python？
+1. ~~是否删除旧桌面端目录与工作流~~ → **已确认删除，已完成**。
+2. ~~热更新源策略~~ → **已确认 GitHub + Gitee 镜像，代码已实现**；待用户提供/创建 Gitee 镜像仓库地址以完成端到端实测。
+3. ~~Windows 首次分发形态~~ → **已确认「内置便携 Python」**，脚本就绪；待 Windows 机器（或 CI）构建实测。
 
 ## 决定与原因
 
 - **取消桌面端，统一使用 Mac & Windows 通用网页端**：桌面版在多台不同电脑上的适配（杀毒软件误报、系统签名、芯片/系统差异）和发版维护成本过高；统一网页端配合本地一键启动器，既保留数据存本机的隐私优势，又能实现几百 KB 级别的秒级热更新。
 - **热更新采用「启动零阻塞 + 后台静默检查（3 秒超时）+ 白名单覆盖」**：避免网络波动卡死启动，同时从机制上保证个人数据与 API Key 绝对不被上传或覆盖。
+- **分发采用「内置便携 Python」（python-build-standalone + uv）**：同事解压即用、免装 Python，绿色包 zip 约 96MB，兼顾体验与体积；Mac 已实测，Windows 需在目标平台构建。
+- **热更新源采用「GitHub 优先 + Gitee 镜像容灾」**：缓解国内直连 GitHub 慢/不稳的问题，保持单源 3 秒超时静默降级、不阻塞启动。

@@ -17,8 +17,10 @@ INCLUDE_FILES = (
     "server.py",
     "web_updater.py",
     "version.json",
-    "desktop/requirements-sidecar.txt",
+    "requirements-web.txt",
     "portable/start_web.py",
+    "portable/start_mac.command",
+    "portable/start_windows.bat",
 )
 INCLUDE_DIRS = ("static", "skills")
 

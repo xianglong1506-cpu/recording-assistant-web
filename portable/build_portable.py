@@ -1,0 +1,265 @@
+#!/usr/bin/env python3
+"""
+录音分析助手 — 便携绿色包组装脚本（内置便携 Python，双击即用，零个人数据）。
+
+用法：
+    python portable/build_portable.py               # 为当前平台组装
+    python portable/build_portable.py --no-zip      # 只产出解压目录，不打 zip
+    python portable/build_portable.py --python <路径>  # 指定已安装的 python-build-standalone 目录
+
+说明：
+1. 仅为「当前运行平台」组装：Mac 上产出 Mac 包，Windows 上产出 Windows 包。
+   Windows 包请在 Windows 机器（或 CI 的 windows runner）上运行本脚本构建。
+2. 内置 python-build-standalone 便携解释器 + 预装 requirements-web.txt 依赖，
+   同事解压后双击「启动录音助手」脚本即可运行，无需自行安装 Python。
+3. 严格白名单打包，绝不包含 data/、models/、config.json、*.key 等个人数据。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+from typing import List, Optional
+
+ROOT = Path(__file__).resolve().parent.parent
+OUT_DIR = ROOT / "dist_portable"
+
+# 仅打包这些程序文件/目录（白名单，绝不触碰个人数据）
+APP_FILES = (
+    "server.py",
+    "web_updater.py",
+    "version.json",
+    "requirements-web.txt",
+)
+APP_DIRS = ("static", "skills", "portable")
+
+# 双重保险黑名单：即使误放进白名单子目录也绝不打包
+FORBIDDEN_PARTS = {"data", "models", "config.json", ".git", ".env", ".update_backup", "__pycache__", "dist_portable"}
+FORBIDDEN_SUFFIXES = {".key", ".pem", ".exe", ".msi", ".dmg", ".pyc", ".log"}
+
+# Mac 系统端侧识别助手源码与产物
+SPEECH_HELPER_SRC = ROOT / "mac_speech_helper.swift"
+
+
+def _is_forbidden(path: Path) -> bool:
+    if any(part in FORBIDDEN_PARTS for part in path.parts):
+        return True
+    if path.name.startswith(".DS_Store") or path.name.startswith("._"):
+        return True
+    if path.suffix.lower() in FORBIDDEN_SUFFIXES:
+        return True
+    return False
+
+
+def _run(cmd: List[str], cwd: Optional[Path] = None, check: bool = True) -> subprocess.CompletedProcess:
+    print(f"  $ {' '.join(cmd)}")
+    return subprocess.run(cmd, cwd=str(cwd) if cwd else None, check=check)
+
+
+def _detect_platform() -> str:
+    sysname = platform.system().lower()
+    if sysname == "darwin":
+        return "mac"
+    if sysname == "windows":
+        return "win"
+    raise SystemExit(f"暂不支持平台：{platform.system()}（本脚本仅支持 mac / windows）")
+
+
+def _read_version() -> str:
+    data = json.loads((ROOT / "version.json").read_text(encoding="utf-8"))
+    return str(data.get("version") or "1.0.0").strip()
+
+
+def _find_uv() -> str:
+    uv = shutil.which("uv") or str(Path.home() / ".local" / "bin" / "uv")
+    if not Path(uv).exists():
+        raise SystemExit("未找到 uv，请先安装：https://docs.astral.sh/uv/  （或 curl -LsSf https://astral.sh/uv/install.sh | sh）")
+    return uv
+
+
+def _standalone_root(path: Path) -> Path:
+    """把 uv python find 返回的可执行文件路径或目录，统一解析为可搬迁的解释器根目录。
+    Mac/Unix 布局为 <root>/bin/python3.x；Windows 布局为 <root>/python.exe。
+    """
+    p = path.resolve()
+    if p.is_dir():
+        return p
+    if p.parent.name == "bin":
+        return p.parent.parent
+    return p.parent
+
+
+def _ensure_standalone_python(uv: str) -> Path:
+    """通过 uv 获取一个 python-build-standalone 便携解释器目录（可整体搬迁）。"""
+    find = subprocess.run([uv, "python", "find", "3.12"], capture_output=True, text=True)
+    if find.returncode == 0 and find.stdout.strip():
+        root = _standalone_root(Path(find.stdout.strip()))
+        if root.is_dir():
+            return root
+    print("  首次安装便携 Python（python-build-standalone 3.12）...")
+    _run([uv, "python", "install", "3.12"])
+    find = subprocess.run([uv, "python", "find", "3.12"], capture_output=True, text=True, check=True)
+    return _standalone_root(Path(find.stdout.strip()))
+
+
+def _python_bin(pkg_python: Path, target: str) -> Path:
+    if target == "win":
+        return pkg_python / "python.exe"
+    for name in ("bin/python3", "bin/python"):
+        if (pkg_python / name).is_file():
+            return pkg_python / name
+    raise SystemExit(f"便携 Python 缺少可执行文件：{pkg_python}")
+
+
+def _copy_standalone_python(src: Path, dst: Path) -> None:
+    print(f"复制便携 Python：{src.name} -> python/")
+    if dst.exists():
+        shutil.rmtree(dst)
+    shutil.copytree(src, dst, symlinks=False)
+
+
+def _install_deps(python_bin: Path) -> None:
+    req = ROOT / "requirements-web.txt"
+    print("安装网页版依赖（requirements-web.txt）...")
+    cmd = [
+        str(python_bin), "-m", "pip", "install",
+        "--no-warn-script-location", "--disable-pip-version-check",
+        "-r", str(req),
+    ]
+    r = subprocess.run(cmd)
+    if r.returncode != 0:
+        print("  检测到 pip 拒绝直接安装（可能 PEP 668），尝试 --break-system-packages ...")
+        subprocess.run(cmd + ["--break-system-packages"], check=True)
+
+
+def _copy_app(pkg_root: Path) -> int:
+    count = 0
+    for rel in APP_FILES:
+        src = ROOT / rel
+        if src.is_file() and not _is_forbidden(src):
+            shutil.copy2(src, pkg_root / rel)
+            count += 1
+    for rel_dir in APP_DIRS:
+        src_dir = ROOT / rel_dir
+        if not src_dir.is_dir():
+            continue
+        for f in sorted(src_dir.rglob("*")):
+            if f.is_file() and not _is_forbidden(f):
+                dst = pkg_root / f.relative_to(ROOT)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(f, dst)
+                count += 1
+    return count
+
+
+def _compile_speech_helper(pkg_root: Path, target: str) -> Optional[Path]:
+    """Mac 平台编译系统端侧识别助手到包根目录；Windows 无需。"""
+    if target != "mac":
+        return None
+    if not SPEECH_HELPER_SRC.is_file():
+        print("⚠ 未找到 mac_speech_helper.swift，跳过系统端侧识别助手编译")
+        return None
+    out = pkg_root / "mac_speech_helper"
+    print("编译系统端侧识别助手（mac_speech_helper）...")
+    _run(["swiftc", "-O", str(SPEECH_HELPER_SRC), "-framework", "AVFoundation", "-framework", "Speech", "-o", str(out)])
+    return out
+
+
+def _copy_launchers(pkg_root: Path, target: str) -> None:
+    """把双击启动脚本放到包根目录，便于同事一键双击启动。"""
+    if target == "win":
+        src = ROOT / "portable" / "start_windows.bat"
+        dst = pkg_root / "start.bat"
+        if src.is_file():
+            # 规范：Windows 启动脚本使用 CRLF 换行 + UTF-8 编码
+            content = src.read_text(encoding="utf-8").replace("\r\n", "\n").replace("\n", "\r\n")
+            dst.write_text(content, encoding="utf-8", newline="")
+            print("已生成 start.bat（CRLF + UTF-8）")
+    else:
+        src = ROOT / "portable" / "start_mac.command"
+        dst = pkg_root / "start.command"
+        if src.is_file():
+            shutil.copy2(src, dst)
+            os.chmod(dst, 0o755)
+            print("已生成 start.command（可执行）")
+
+
+def _make_zip(pkg_root: Path, zip_path: Path) -> Path:
+    print(f"打包：{zip_path.name}")
+    if zip_path.exists():
+        zip_path.unlink()
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+        for f in sorted(pkg_root.rglob("*")):
+            if f.is_file():
+                zf.write(f, arcname=str(f.relative_to(pkg_root.parent)))
+    return zip_path
+
+
+def build(target: Optional[str] = None, python_dir: Optional[str] = None, no_zip: bool = False) -> Path:
+    target = target or _detect_platform()
+    version = _read_version()
+    pkg_name = f"recording-assistant-web-{version}-{target}"
+    pkg_root = OUT_DIR / pkg_name
+    if pkg_root.exists():
+        shutil.rmtree(pkg_root)
+    pkg_root.mkdir(parents=True, exist_ok=True)
+    print(f"==> 开始组装 {pkg_name}")
+
+    # 1. 内置便携 Python
+    if python_dir:
+        src_python = _standalone_root(Path(python_dir))
+        if not src_python.is_dir():
+            raise SystemExit(f"--python 指定路径不存在：{python_dir}")
+    else:
+        uv = _find_uv()
+        src_python = _ensure_standalone_python(uv)
+    pkg_python = pkg_root / "python"
+    _copy_standalone_python(src_python, pkg_python)
+    _install_deps(_python_bin(pkg_python, target))
+
+    # 2. 白名单拷贝程序代码
+    count = _copy_app(pkg_root)
+    print(f"已拷贝程序文件 {count} 个（严格白名单，零个人数据）")
+
+    # 3. Mac 系统端侧识别助手
+    _compile_speech_helper(pkg_root, target)
+
+    # 4. 双击启动脚本
+    _copy_launchers(pkg_root, target)
+
+    # 5. 打 zip
+    if not no_zip:
+        zip_path = _make_zip(pkg_root, OUT_DIR / f"{pkg_name}.zip")
+        print(f"\n✅ 便携绿色包已生成：{zip_path}")
+        print(f"   解压目录：{pkg_root}")
+        return zip_path
+    print(f"\n✅ 便携绿色包目录已生成：{pkg_root}")
+    return pkg_root
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    python_dir = None
+    no_zip = False
+    i = 0
+    while i < len(args):
+        if args[i] == "--python" and i + 1 < len(args):
+            python_dir = args[i + 1]
+            i += 2
+        elif args[i] == "--no-zip":
+            no_zip = True
+            i += 1
+        else:
+            raise SystemExit(f"未知参数：{args[i]}")
+    build(python_dir=python_dir, no_zip=no_zip)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -29,6 +29,8 @@ from fastapi import FastAPI, HTTPException
 
 DEFAULT_REPO = "xianglong1506-cpu/recording-analysis-assistant"
 DEFAULT_BRANCH = "main"
+# Gitee 镜像默认留空（未配置则不启用）。配置后作为国内容灾源，格式如 "用户名/仓库名"。
+DEFAULT_GITEE_REPO = ""
 CHECK_TIMEOUT_SECONDS = 3.0
 DOWNLOAD_TIMEOUT_SECONDS = 30.0
 RESTART_EXIT_CODE = 42
@@ -59,20 +61,30 @@ def _get_local_version(app_root: Path, fallback_version: str) -> str:
     return (fallback_version or "1.0.0").strip()
 
 
-def _build_version_urls() -> List[str]:
-    urls: List[str] = []
+def _build_sources() -> List[Tuple[str, str]]:
+    """返回更新源列表 [(kind, version_url), ...]，按优先级排序：
+    GitHub（官方源）优先，Gitee 镜像作为国内容灾兜底，custom 覆盖源最优先。
+    kind 用于在 apply 阶段派生对应源的源码压缩包地址。
+    """
+    sources: List[Tuple[str, str]] = []
     custom = os.environ.get("WORKBENCH_UPDATE_URL", "").strip()
     if custom:
-        urls.append(custom)
+        sources.append(("custom", custom))
     repo = os.environ.get("WORKBENCH_GITHUB_REPO", DEFAULT_REPO).strip()
     branch = os.environ.get("WORKBENCH_GITHUB_BRANCH", DEFAULT_BRANCH).strip()
-    urls.append(f"https://raw.githubusercontent.com/{repo}/{branch}/version.json")
-    return urls
+    sources.append(("github", f"https://raw.githubusercontent.com/{repo}/{branch}/version.json"))
+    gitee = os.environ.get("WORKBENCH_GITEE_REPO", DEFAULT_GITEE_REPO).strip()
+    if gitee:
+        sources.append(("gitee", f"https://gitee.com/{gitee}/raw/{branch}/version.json"))
+    return sources
 
 
-def _fetch_remote_manifest(timeout: float = CHECK_TIMEOUT_SECONDS) -> Dict[str, Any]:
+def _fetch_remote_manifest(
+    timeout: float = CHECK_TIMEOUT_SECONDS,
+) -> Tuple[Dict[str, Any], str]:
+    """拉取远端清单，命中即返回 (manifest, kind)；全部源失败则抛异常。"""
     last_err: Any = None
-    for url in _build_version_urls():
+    for kind, url in _build_sources():
         try:
             req = urllib.request.Request(
                 url,
@@ -82,10 +94,23 @@ def _fetch_remote_manifest(timeout: float = CHECK_TIMEOUT_SECONDS) -> Dict[str, 
                 raw = resp.read().decode("utf-8", errors="replace")
                 data = json.loads(raw)
                 if isinstance(data, dict) and data.get("version"):
-                    return data
+                    return data, kind
         except Exception as exc:
             last_err = exc
     raise RuntimeError(f"无法连接更新源: {last_err}")
+
+
+def _build_zip_url(kind: str, manifest: Dict[str, Any]) -> str:
+    """根据命中的更新源类型派生对应源码压缩包地址；manifest 显式 zip_url 优先。"""
+    explicit = str(manifest.get("zip_url") or "").strip()
+    if explicit:
+        return explicit
+    branch = os.environ.get("WORKBENCH_GITHUB_BRANCH", DEFAULT_BRANCH).strip()
+    if kind == "gitee":
+        gitee = os.environ.get("WORKBENCH_GITEE_REPO", DEFAULT_GITEE_REPO).strip()
+        return f"https://gitee.com/{gitee}/repository/archive/{branch}.zip"
+    repo = os.environ.get("WORKBENCH_GITHUB_REPO", DEFAULT_REPO).strip()
+    return f"https://github.com/{repo}/archive/refs/heads/{branch}.zip"
 
 
 def _safe_replace_from_dir(src_root: Path, app_root: Path) -> List[str]:
@@ -150,7 +175,7 @@ def register_web_update_routes(app: FastAPI, app_root: Path, current_version: st
                 "auto_restart": False,
             }
         try:
-            manifest = _fetch_remote_manifest(timeout=CHECK_TIMEOUT_SECONDS)
+            manifest, _kind = _fetch_remote_manifest(timeout=CHECK_TIMEOUT_SECONDS)
             remote_ver = str(manifest.get("version", "")).strip()
             has_update = _parse_version(remote_ver) > _parse_version(local_ver)
             return {
@@ -181,15 +206,11 @@ def register_web_update_routes(app: FastAPI, app_root: Path, current_version: st
             raise HTTPException(status_code=400, detail="当前为独立客户端模式，请使用内置更新功能。")
 
         try:
-            manifest = _fetch_remote_manifest(timeout=8.0)
+            manifest, kind = _fetch_remote_manifest(timeout=8.0)
         except Exception as exc:
             raise HTTPException(status_code=503, detail=f"连接更新源失败，请稍后重试：{exc}")
 
-        repo = os.environ.get("WORKBENCH_GITHUB_REPO", DEFAULT_REPO).strip()
-        branch = os.environ.get("WORKBENCH_GITHUB_BRANCH", DEFAULT_BRANCH).strip()
-        zip_url = str(manifest.get("zip_url") or "").strip() or (
-            f"https://github.com/{repo}/archive/refs/heads/{branch}.zip"
-        )
+        zip_url = _build_zip_url(kind, manifest)
 
         try:
             req = urllib.request.Request(

@@ -400,7 +400,7 @@ authSem.wait()
 if authStatus != .authorized {
     emitJSON([
         "type": "error",
-        "message": "未获得系统语音识别权限，请在「系统设置 → 隐私与安全性 → 语音识别」中允许「录音助手 / 会议纪要工作台」。",
+        "message": "未获得系统语音识别权限，请在「系统设置 → 隐私与安全性 → 语音识别」中允许「录音助手」。",
     ])
     exit(2)
 }

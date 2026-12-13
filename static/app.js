@@ -6887,7 +6887,7 @@ async function cancelActiveMeetingJob() {
     if (!res.ok) {
       if (btn) { btn.disabled = false; btn.textContent = "■ 停止"; }
       if (res.status === 404) {
-        showToast("⚠️ 后台服务尚未加载「停止」接口，请重启一次「会议纪要工作台」应用", 4800);
+        showToast("⚠️ 后台服务尚未加载「停止」接口，请重启一次「录音助手」", 4800);
       } else {
         showToast(`停止失败 (${res.status})`, 3200);
       }

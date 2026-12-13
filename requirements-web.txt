@@ -1,0 +1,11 @@
+# 录音分析助手 — 网页版便携运行依赖（Mac & Windows 通用）
+# 仅包含网页版必需的最小依赖集，不含桌面端打包工具与本地转写重依赖。
+fastapi>=0.115.0
+uvicorn>=0.32.0
+pydantic>=2.0.0
+python-multipart>=0.0.9
+python-docx>=1.1.0
+numpy>=1.26.0
+pypdf>=4.0.0
+openpyxl>=3.1.0
+python-pptx>=0.6.23
