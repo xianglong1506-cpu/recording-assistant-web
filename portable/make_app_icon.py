@@ -21,15 +21,19 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-try:
-    from PIL import Image, ImageDraw
-except ImportError as exc:
-    raise SystemExit("生成图标需要 Pillow，请先安装：pip install pillow") from exc
-
 ROOT = Path(__file__).resolve().parent.parent
 APP_NAME = "录音助手"          # App bundle 目录名，保持兼容
 DISPLAY_NAME = "录音分析助手"  # Finder / 关于本机中显示的名称
 BUNDLE_ID = "com.recording.assistant.web"
+
+
+def _pil():
+    """延迟导入 Pillow：仅重绘图标时才需要，打包组装脚本可安全 import 本模块。"""
+    try:
+        from PIL import Image, ImageDraw
+        return Image, ImageDraw
+    except ImportError as exc:
+        raise SystemExit("生成图标需要 Pillow，请先安装：pip install pillow") from exc
 
 
 def _mac_icon_base(size: int = 1024) -> Image.Image:
@@ -38,6 +42,7 @@ def _mac_icon_base(size: int = 1024) -> Image.Image:
     复刻此前图标：深蓝圆角方形，内部居中五根圆头竖条，左右短、次长、
     中间最长且为蓝色，整体严格左右对称（按原图像素测量比例换算）。
     """
+    Image, ImageDraw = _pil()
     margin = int(size * 0.10)
     box = size - 2 * margin
     radius = int(box * 0.23)
@@ -178,6 +183,7 @@ def build_app_bundle(out_dir: Path, version: str = "1.0.0") -> Path:
     resources.mkdir(parents=True, exist_ok=True)
 
     # 图标（iconset -> icns）
+    Image, _ = _pil()
     base = _mac_icon_base(1024)
     with tempfile.TemporaryDirectory(prefix="ra_iconset_") as tmp:
         iconset = Path(tmp) / "AppIcon.iconset"

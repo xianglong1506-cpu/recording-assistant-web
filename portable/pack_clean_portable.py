@@ -18,11 +18,13 @@ INCLUDE_FILES = (
     "web_updater.py",
     "version.json",
     "requirements-web.txt",
+    "网页版使用说明.md",
     "portable/start_web.py",
     "portable/start_mac.command",
     "portable/start_windows.bat",
+    "portable/make_app_icon.py",
 )
-INCLUDE_DIRS = ("static", "skills")
+INCLUDE_DIRS = ("static", "skills", "portable/assets")
 
 # 双重保险黑名单：即使误放进白名单子目录也绝不打包
 FORBIDDEN_PARTS = {"data", "models", "config.json", ".git", ".env", ".update_backup", "__pycache__", "dist_portable"}

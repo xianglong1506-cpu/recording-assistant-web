@@ -59,6 +59,15 @@ jobs:
             [ -f "$pkg/$f" ] || { echo "ERROR: missing $f"; exit 1; }
           done
           [ -d "$pkg/static" ] || { echo "ERROR: missing static/"; exit 1; }
+          case "$PY" in
+            *python.exe*)
+              [ -f "$pkg/app_icon.ico" ] || { echo "ERROR: missing app_icon.ico"; exit 1; }
+              [ -f "$pkg/创建带图标快捷方式.ps1" ] || { echo "ERROR: missing shortcut script"; exit 1; }
+              ;;
+            *)
+              [ -f "$pkg/录音助手.app/Contents/Resources/AppIcon.icns" ] || { echo "ERROR: missing app icon"; exit 1; }
+              ;;
+          esac
           echo "package content OK"
 
       - name: Upload artifact
@@ -111,8 +120,8 @@ jobs:
 
             解压即用，内置 Python，无需安装。双击启动脚本即可运行。
 
-            - **Mac**：下载 `录音助手_Mac_便携包.zip` → 解压 → 双击 `start_mac.command`
-            - **Windows**：下载 `录音助手_Windows_便携包.zip` → 解压 → 双击 `start_windows.bat`
+            - **Mac**：下载 `录音助手_Mac_便携包.zip` → 解压 → 双击 `录音助手.app`（Finder 显示「录音分析助手」，带此前同款深蓝均衡器图标）；备用入口为 `start.command`
+            - **Windows**：下载 `录音助手_Windows_便携包.zip` → 解压 → 双击 `start.bat`；想要桌面带图标入口，可右键 `创建带图标快捷方式.ps1` → 使用 PowerShell 运行，会生成「录音分析助手」快捷方式
 
             首次启动请配置 API Key（见包内说明）；录音、文档与 API Key 均存本机，不会上传。
           files: |

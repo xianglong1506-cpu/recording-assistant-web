@@ -11,8 +11,10 @@
 1. 仅为「当前运行平台」组装：Mac 上产出 Mac 包，Windows 上产出 Windows 包。
    Windows 包请在 Windows 机器（或 CI 的 windows runner）上运行本脚本构建。
 2. 内置 python-build-standalone 便携解释器 + 预装 requirements-web.txt 依赖，
-   同事解压后双击「启动录音助手」脚本即可运行，无需自行安装 Python。
-3. 严格白名单打包，绝不包含 data/、models/、config.json、*.key 等个人数据。
+   同事解压后双击启动入口即可运行，无需自行安装 Python。
+3. Mac 包内附「录音助手.app」（Finder 显示「录音分析助手」），Windows 包内附
+   同款图标 app_icon.ico 与「创建带图标快捷方式.ps1」，方便一眼找到启动入口。
+4. 严格白名单打包，绝不包含 data/、models/、config.json、*.key 等个人数据。
 """
 
 from __future__ import annotations
@@ -27,6 +29,10 @@ import zipfile
 from pathlib import Path
 from typing import List, Optional
 
+# 保证从任意 cwd 运行时都能 import 同目录的图标生成模块（其 Pillow 为延迟导入）
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from make_app_icon import _info_plist, _launcher_script  # noqa: E402
+
 # Windows 控制台默认使用 cp1252/gbk 编码，打印中文会抛 UnicodeEncodeError；
 # 统一将 stdout/stderr 重配为 UTF-8，保证双端构建日志正常。
 if hasattr(sys.stdout, "reconfigure"):
@@ -36,6 +42,8 @@ if hasattr(sys.stderr, "reconfigure"):
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT_DIR = ROOT / "dist_portable"
+ASSETS_DIR = ROOT / "portable" / "assets"
+MAC_APP_NAME = "录音助手"
 
 # 仅打包这些程序文件/目录（白名单，绝不触碰个人数据）
 APP_FILES = (
@@ -43,6 +51,7 @@ APP_FILES = (
     "web_updater.py",
     "version.json",
     "requirements-web.txt",
+    "网页版使用说明.md",
 )
 APP_DIRS = ("static", "skills", "portable")
 
@@ -219,6 +228,50 @@ def _copy_launchers(pkg_root: Path, target: str) -> None:
             print("已生成 start.command（可执行）")
 
 
+def _add_icon_launcher(pkg_root: Path, target: str, version: str) -> None:
+    """把此前款式的 App 图标放进双端包，并生成易辨认的启动入口。"""
+    if target == "mac":
+        app = pkg_root / f"{MAC_APP_NAME}.app"
+        if app.exists():
+            shutil.rmtree(app)
+        macos = app / "Contents" / "MacOS"
+        resources = app / "Contents" / "Resources"
+        macos.mkdir(parents=True, exist_ok=True)
+        resources.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ASSETS_DIR / "AppIcon.icns", resources / "AppIcon.icns")
+        (app / "Contents" / "Info.plist").write_text(
+            _info_plist(version), encoding="utf-8"
+        )
+        launcher = macos / "launcher"
+        launcher.write_text(_launcher_script(), encoding="utf-8")
+        launcher.chmod(0o755)
+        print(f"已生成 {MAC_APP_NAME}.app（Finder 显示「录音分析助手」）")
+        return
+
+    # Windows：.app 不可用，随包附带同款 ico，并提供一键创建带图标快捷方式的脚本
+    for name in ("app_icon.ico", "app_icon.png"):
+        src = ASSETS_DIR / name
+        if src.is_file():
+            shutil.copy2(src, pkg_root / name)
+    ps_script = """$ErrorActionPreference = 'Stop'
+$root = $PSScriptRoot
+$shell = New-Object -ComObject WScript.Shell
+$desktop = [Environment]::GetFolderPath('Desktop')
+$lnk = Join-Path $desktop '录音分析助手.lnk'
+$sc = $shell.CreateShortcut($lnk)
+$sc.TargetPath = Join-Path $root 'start.bat'
+$sc.WorkingDirectory = $root
+$sc.IconLocation = (Join-Path $root 'app_icon.ico') + ',0'
+$sc.Description = '录音分析助手'
+$sc.Save()
+Write-Host "已在桌面创建快捷方式：$lnk"
+"""
+    (pkg_root / "创建带图标快捷方式.ps1").write_text(
+        ps_script, encoding="utf-8-sig"
+    )
+    print("已放入 app_icon.ico 与「创建带图标快捷方式.ps1」")
+
+
 def _make_zip(pkg_root: Path, zip_path: Path) -> Path:
     print(f"打包：{zip_path.name}")
     if zip_path.exists():
@@ -262,7 +315,10 @@ def build(target: Optional[str] = None, python_dir: Optional[str] = None, no_zip
     # 4. 双击启动脚本
     _copy_launchers(pkg_root, target)
 
-    # 5. 打 zip
+    # 5. 同款图标与易辨认的启动入口
+    _add_icon_launcher(pkg_root, target, version)
+
+    # 6. 打 zip
     if not no_zip:
         zip_path = _make_zip(pkg_root, OUT_DIR / f"{pkg_name}.zip")
         print(f"\n✅ 便携绿色包已生成：{zip_path}")
