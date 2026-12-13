@@ -55,6 +55,7 @@ jobs:
           echo "bundled python: $PY"
           "$PY" --version
           "$PY" -c "import fastapi, uvicorn, numpy, docx, pypdf, openpyxl, pptx; print('deps import OK')"
+          "$PY" -c "import imageio_ffmpeg, os; p=imageio_ffmpeg.get_ffmpeg_exe(); assert os.path.isfile(p), p; print('ffmpeg OK:', p)"
           for f in server.py web_updater.py version.json; do
             [ -f "$pkg/$f" ] || { echo "ERROR: missing $f"; exit 1; }
           done

@@ -9,3 +9,5 @@ numpy>=1.26.0
 pypdf>=4.0.0
 openpyxl>=3.1.0
 python-pptx>=0.6.23
+# 自带跨平台 ffmpeg：浏览器录音转 16kHz WAV、云端 ASR 切片都依赖它，Windows 无需用户自装
+imageio-ffmpeg>=0.6.0

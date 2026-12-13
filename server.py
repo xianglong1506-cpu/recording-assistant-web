@@ -58,7 +58,7 @@ except ImportError:
 # Paths & Environment
 # ---------------------------------------------------------------------------
 APP_NAME = "录音分析助手"
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.0.2"
 BASE_DIR = Path(__file__).resolve().parent
 BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", BASE_DIR)) if getattr(sys, "frozen", False) else BASE_DIR
 STATIC_DIR = BUNDLE_DIR / "static"
@@ -530,23 +530,30 @@ MODELS_DIR.mkdir(parents=True, exist_ok=True)
 MEETINGS_DIR.mkdir(parents=True, exist_ok=True)
 STATIC_DIR.mkdir(parents=True, exist_ok=True)
 
-# Ensure bundled ffmpeg is on PATH
+# Ensure bundled ffmpeg is on PATH（Windows 用分号分隔，Mac/Linux 用冒号）
 LOCAL_BIN = str(Path.home() / ".local" / "bin")
-if LOCAL_BIN not in os.environ.get("PATH", ""):
-    os.environ["PATH"] = f"{LOCAL_BIN}:{os.environ.get('PATH', '')}"
+_path_now = os.environ.get("PATH", "")
+if LOCAL_BIN not in _path_now.split(os.pathsep):
+    os.environ["PATH"] = LOCAL_BIN + os.pathsep + _path_now
 
 def _resolve_ffmpeg_bin() -> str:
+    """定位 ffmpeg：系统 PATH → ~/.local/bin（按平台取正确扩展名）→ imageio-ffmpeg 自带二进制。"""
     found = shutil.which("ffmpeg")
     if found:
         return found
-    local_ff = Path.home() / ".local" / "bin" / "ffmpeg"
+    exe_name = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
+    local_ff = Path.home() / ".local" / "bin" / exe_name
     if local_ff.is_file():
         return str(local_ff)
     try:
         import imageio_ffmpeg
-        return imageio_ffmpeg.get_ffmpeg_exe()
+        bundled = imageio_ffmpeg.get_ffmpeg_exe()
+        if bundled and Path(bundled).is_file():
+            return str(bundled)
     except Exception:
-        return str(local_ff)
+        pass
+    # 返回候选路径，让 subprocess 报出明确的 FileNotFoundError，而不是静默 None
+    return str(local_ff)
 
 FFMPEG_BIN = _resolve_ffmpeg_bin()
 

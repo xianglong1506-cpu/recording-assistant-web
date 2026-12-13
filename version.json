@@ -1,5 +1,5 @@
 {
-  "version": "1.0.1",
+  "version": "1.0.2",
   "updated_at": "2026-12-13",
-  "notes": "Mac/Windows 便携包内置此前款深蓝均衡器图标；Mac 增加可直接双击的 App 入口，Windows 增加带图标桌面快捷方式生成脚本。"
+  "notes": "修复 Windows 便携包缺少 ffmpeg 导致录音转写报 WinError 2；双端内置 imageio-ffmpeg，解压即用。"
 }
