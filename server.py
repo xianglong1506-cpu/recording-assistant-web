@@ -58,7 +58,7 @@ except ImportError:
 # Paths & Environment
 # ---------------------------------------------------------------------------
 APP_NAME = "录音分析助手"
-APP_VERSION = "1.0.2"
+APP_VERSION = "1.0.3"
 BASE_DIR = Path(__file__).resolve().parent
 BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", BASE_DIR)) if getattr(sys, "frozen", False) else BASE_DIR
 STATIC_DIR = BUNDLE_DIR / "static"

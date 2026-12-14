@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>录音助手 · 智能语音纪要</title>
-<link rel="stylesheet" href="/static/styles.css?v=20261214-3" />
+<link rel="stylesheet" href="/static/styles.css?v=20261214-4" />
 </head>
 <body>
 <div class="app-shell" id="app-shell">
@@ -90,7 +90,7 @@
       </div>
       <div class="sidebar-version-row" id="sidebar-version-row">
         <button type="button" class="sidebar-ver-btn" id="sidebar-version-btn" title="点击检查更新" onclick="onSidebarVersionClick()">
-          <span class="sidebar-ver-label" id="sidebar-version-text">v1.0.2</span>
+          <span class="sidebar-ver-label" id="sidebar-version-text">v1.0.3</span>
           <span class="sidebar-update-pill hidden" id="sidebar-update-pill">有新版本</span>
         </button>
         <button type="button" class="sidebar-restart-btn" id="btn-sidebar-restart" title="安全重启本地服务" onclick="restartLocalServer()">
@@ -1049,7 +1049,7 @@
           </div>
           <div id="desktop-app-controls" class="cfg-field hidden" style="margin-top:12px;margin-bottom:0;padding-top:10px;border-top:1px solid var(--border-soft);">
             <div class="cfg-label-row" style="margin-bottom:4px;">
-              <label class="cfg-label"><span id="app-update-section-label">版本与数据目录</span> <span id="desktop-app-version" class="cfg-key-hint">v1.0.2</span></label>
+              <label class="cfg-label"><span id="app-update-section-label">版本与数据目录</span> <span id="desktop-app-version" class="cfg-key-hint">v1.0.3</span></label>
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                 <button type="button" class="cfg-quota-btn" id="btn-open-desktop-data-dir" onclick="openDesktopDataDir()">打开数据目录</button>
                 <button type="button" class="cfg-quota-btn" id="btn-safe-restart" onclick="restartLocalServer()">安全重启</button>
@@ -1192,7 +1192,7 @@
 
 <div id="ctx-menu" class="ctx-menu hidden" onclick="event.stopPropagation()"></div>
 <div class="toast" id="toast"></div>
-<script src="/static/app.js?v=20261214-3"></script>
+<script src="/static/app.js?v=20261214-4"></script>
 
 <div id="post-record-archetype-card" class="post-rec-arch-card hidden" role="dialog" aria-label="选择 HTML 报告模版">
   <div class="post-rec-arch-head">

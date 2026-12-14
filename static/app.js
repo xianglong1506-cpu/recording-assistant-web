@@ -6777,7 +6777,7 @@ async function _tauriInvoke(cmd, args = {}) {
   return await window.__TAURI_INTERNALS__.invoke(cmd, args);
 }
 
-let _currentAppVersion = '1.0.2';
+let _currentAppVersion = '1.0.3';
 let _latestUpdateInfo = null;
 
 function _renderSidebarVersion(ver, updateInfo) {
