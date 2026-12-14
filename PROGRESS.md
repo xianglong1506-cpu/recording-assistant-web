@@ -1,10 +1,10 @@
 # PROGRESS.md — 录音分析助手接力进度
 
 <!-- auto:start 脚本写入，勿手改 -->
-- 序号：H008
-- 时间：2026-12-13 21:41
+- 序号：H009
+- 时间：2026-12-14 20:27
 - 分支：feat/web-unified-update
-- 交接方：WorkBuddy
+- 交接方：Gemini
 - 结论：通过
 - JS 语法检查：2 个文件，0 个出错
 - node --check static/app.js：退出码 0
@@ -20,75 +20,60 @@ $ /Users/longxiang/.gemini/users/user1/meeting-tools-venv/bin/python -m py_compi
 
 ## 本轮目标
 
-将项目方向从「桌面端打包（Tauri + Sidecar）」切换为「Mac & Windows 通用本地网页端 + 启动不阻塞 + 网页端后台静默检查与一键热更新」，并确保任何时候绝不上传或覆盖用户的个人文件，完成阶段性代码落地后交接给 WorkBuddy 继续推进。
+建立 `versions/1.0.x.md` 增量版本设计与验证流程（Mac & Windows 双端同步修改），完成 `v1.0.3` 核心修复与体验升级（P0-2 大模型 JSON 解析容错重试、P0-1 路线 B 混合分层转写与能力检测、左下角常驻版本号与新版本持续红点提醒、双端安全重启按钮、操作指南新标签页打开修复），并正式合入 `main`、推送 `v1.0.3` 标签触发双端发布后交接给 Antigravity。
 
 ## 已完成
 
-1. **后端非阻塞热更新模块（`web_updater.py` + `version.json` + `server.py` 接入）**：
-   - 新增 `GET /api/web-update/check`：严格 3 秒超时兜底，网络不通时安静返回 `reachable: false`，不阻塞启动、不抛 500；支持通过环境变量 `WORKBENCH_UPDATE_URL` 切换国内源或内网源。
-   - 新增 `POST /api/web-update/apply`：下载公开 GitHub 仓库更新包后，严格按白名单仅覆盖 `server.py`、`web_updater.py`、`version.json`、`static/`，覆盖前备份至 `.update_backup/` 支持异常自动回滚，绝不触碰 `data/`、`config.json`、`models/`、`*.key`。
-   - 当由 `WORKBENCH_AUTO_RESTART=1` 启动时，应用更新后以退出码 `42` 退出触发启动器自动重启。
-2. **前端静默检查与一键更新 UI（`static/index.html`、`static/app.js`）**：
-   - 网页加载后延迟 2.5 秒后台静默调用 `/api/web-update/check`，有新版本时在右下角弹出轻提示卡片，支持点击「一键更新并重启」并在服务重启恢复后自动刷新页面。
-   - 设置弹窗「高级设置」内已向网页版开放版本号展示与手动「检查更新」按钮；静态资源缓存版本号已同步递增至 `?v=20261213-4`。
-3. **跨平台非阻塞启动器与纯净打包脚本（`portable/start_web.py`、`portable/pack_clean_portable.py`）**：
-   - `portable/start_web.py`：自动打开浏览器、设置 `WORKBENCH_AUTO_RESTART=1`、监听退出码 `42` 实现 1 秒无缝重启。
-   - `portable/pack_clean_portable.py`：严格白名单打包，已在本地实测产出 `dist_portable/recording-assistant-web-clean.zip`（22 个纯程序文件，零个人数据）。
-4. **隐私与大文件防泄露加固（`.gitignore`）**：
-   - 已追加 `.update_backup/`、`dist_portable/`；核对 `git status -sb` 确认 `data/`、`models/`、`config.json`、`*.key` 及根目录安装包均被严格忽略。
-5. **本机语法校验已通过**：
-   - `node --check static/app.js` → `JS_OK`
-   - `py_compile server.py web_updater.py portable/start_web.py portable/pack_clean_portable.py desktop/build_sidecar.py` → `PY_OK`
+1–20.（历史基线 `v1.0.0`–`v1.0.2`，详见 `git log`）：已完成去 Tauri 化并统一为 Mac & Windows 通用本地网页版、非阻塞 3 秒超时热更新（`web_updater.py` + `portable/start_web.py`）、公开仓库 `xianglong1506-cpu/recording-assistant-web`、双端 GitHub Actions 便携包构建（`build-web.yml`）、深蓝均衡器图标入包、以及 `v1.0.2` 内置 `imageio-ffmpeg` 跨平台修复。
 
-6. **删除旧桌面端产物（已确认删除）**：移除 `desktop/`（Tauri/sidecar 全部源码）、`.github/workflows/release.yml`、旧打包脚本 `build_app.py`、旧安装包 `录音分析助手_1.0.0_x64安装包.exe` 与旧应用包 `会议纪要工作台.app`；保留 `mac_speech_helper.swift`（系统端侧转写仍依赖）。共 74 文件、12479 行删除。
-7. **便携依赖清单 `requirements-web.txt`**：仅含网页版必需依赖（fastapi/uvicorn/pydantic/python-multipart/python-docx/numpy/pypdf/openpyxl/python-pptx），去掉 pyinstaller 与 faster-whisper 等桌面端重依赖。
-8. **热更新多源容灾（`web_updater.py`）**：`_build_sources()` 支持 GitHub（优先）+ Gitee 镜像（`WORKBENCH_GITEE_REPO` 配置启用）+ custom 覆盖源；`_fetch_remote_manifest` 返回 (manifest, kind)，`_build_zip_url` 按命中源派生对应源码压缩包地址；保持单源 3 秒超时静默降级。
-9. **内置便携 Python 组装脚本（`portable/build_portable.py`）**：基于 uv/python-build-standalone 组装当前平台便携 Python + 预装依赖 + 白名单拷贝程序代码 + Mac 编译 `mac_speech_helper` + 双击启动脚本，产出纯净绿色包（零个人数据）。
-10. **双击启动器**：`portable/start_mac.command`（LF+可执行）与 `portable/start_windows.bat`（CRLF+UTF-8），自动定位包根目录、优先内置 Python、回退系统 Python。
-11. **白名单与文案清理**：`pack_clean_portable.py` 白名单纳入新启动器与 `requirements-web.txt`；修复 `manual.html`/`app.js`/`mac_speech_helper.swift` 中旧应用名「会议纪要工作台」引用；旧文档重写为 `网页版使用说明.md`；`?v=` 递增至 `20261213-5`。
+21. **建立 `versions/1.0.x.md` 版本管理机制**：新建并维护 `versions/1.0.3.md`（纳入 Git 提交），作为每版设计、双端改动清单、验收记录与发版前检查的单一记录文档。
+22. **P0-2 修复大模型纪要生成稳定性（`11e603e`，`server.py`）**：
+    - `call_llm()` 在 `json_mode=True` 且 `content` 为空时，不再把 `reasoning_content` 思考过程当 JSON 返回；
+    - `_extract_json_block()` 补齐未闭合 `<think>` 与多代码块倒序提取；
+    - `run_ai_analysis()` 新增 2 轮自动容错重试 + 结构化 Markdown 兜底提取；
+    - `generate_offline_fallback_analysis()` 区分「未配置 API Key」与「大模型调用/解析异常」，不再误报未配置 Key；通过本地 5 项单元测试。
+23. **P0-1 路线 B 混合分层转写重构（`435982f`，`server.py` / `static/app.js` / `static/index.html`）**：
+    - 后端新增 `GET /api/system/capabilities`（探测端侧语音转写、云端 ASR、本地 Whisper 缓存与 `ffmpeg`）；
+    - `POST /api/transcribe-chunk` 改为优先走已配置的云端语音模型（如 `glm-asr-2512`），未配置云端时仅在本地有缓存 Whisper 才回退，否则返回 HTTP `400`（`no_asr_engine`）明确提示；
+    - 前端首次打开录音页按真实能力自动路由（Mac 有端侧转写自动切「系统麦克风」，Windows 自动隐藏该入口直接落云端在线录音）；在线切片周期调为 9 秒、默认关闭易乱码的浏览器 Web Speech 绿条、动态刷新引擎徽标与状态文案；通过本地 4 项单元测试。
+24. **左下角常驻版本号、新版本持续提醒与双端安全重启（`6357888`，`server.py` / `portable/start_web.py` / `static/index.html` / `static/styles.css` / `static/app.js`）**：
+    - 左侧边栏底部常驻显示当前版本号，后台检测到新版本时持续亮起琥珀底 + 红点徽标「新版本 vX.Y.Z」，关掉横幅后点击版本号可随时重新唤出更新；
+    - 新增 `POST /api/app/restart` 及左下角/设置弹窗双入口「安全重启」按钮，兼容 `portable/start_web.py` 退出码 `42` 守护拉起和独立运行模式（POSIX `start_new_session` / Windows `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP`），录音中点击会有红色防误触提醒，重启后延迟轮询 `/api/health` 自动刷新页面；通过本地 3 项单元测试。
+25. **修复点击「操作指南」误覆盖当前工作台页面（`6b27afd`，`static/app.js` / `static/index.html`）**：
+    - `showUserGuide()` 去除 `window.open(..., 'noopener')` 返回 `null` 后误触发 `window.location.href = url` 的陷阱，改为临时 `<a target="_blank" rel="noopener noreferrer">` 触发新标签页打开。
+26. **正式发布 `v1.0.3`（`dbe7e54`）**：
+    - `version.json`、`server.py`（`APP_VERSION`）、`static/index.html`（`?v=20261214-4`）、`static/app.js`、`versions/1.0.3.md` 已统一升至 `1.0.3`，快进合入 `main` 并打标签 `v1.0.3`；用户已在终端执行 `git push origin main v1.0.3` 推送成功，触发 GitHub Actions 双端构建与网页端热更新。
 
-12. **端到端热更新实测（本地模拟源，已通过）**：隔离应用副本 + 本地 HTTP 模拟更新源（版本 1.0.0 → 1.0.1），实测 `check`(has_update=true) → `apply`(updated=[server.py,web_updater.py,version.json,static/]) → 进程退出码 42 → 重启后 current_version=1.0.1 → `data/` 与 `config.json` 完好无损。H001 遗留的端到端验证已补齐。
-13. **发现关键部署阻塞：GitHub 仓库当前为私有**：匿名 API / raw.githubusercontent.com 均返回 404（私有仓库对未认证请求返回 404），SSH 可访问（仓库存在）；远端仅有 `main` 分支（`feat/web-unified-update` 未推送），main 仍为 v1.0.0（桌面端时代）。意味着热更新匿名拉取与便携包匿名分发当前均不可用，需用户决策仓库公开性。
-14. **双端 CI 构建 workflow（`.github/workflows/build-web.yml`）**：macos-14 + windows-latest 双 runner，astral-sh/setup-uv 装 Python 3.12，运行 `portable/build_portable.py` 产出便携包 zip 并上传 artifact；触发方式为 workflow_dispatch 或 v* 标签。
-15. **build_portable.py 容错增强**：`_compile_speech_helper` 编译失败降级跳过（CI 或缺少 swiftc 环境不阻塞整包构建），仅失去系统端侧转写能力。
-16. **Tauri 桥接死代码评估与最小清理**：保留 `checkDesktopUpdate`/`installDesktopUpdate` 等函数（web 分支仍承载更新逻辑，函数名含 Desktop 属历史命名，删除有连锁风险）；仅修正 1558-1559 过时注释。
-17. **仓库迁移至公开新仓库 `recording-assistant-web`**：新建公开仓库承载网页版，`feat/web-unified-update` 全量推送为新仓库 `main`（36 个程序文件，零个人数据）；`web_updater.py` 的 `DEFAULT_REPO` 与 `AGENTS.md` 仓库地址已同步切换；热更新源连通性实测通过（`version.json`/`server.py`/源码 zip 匿名拉取均 HTTP 200，源码 zip 11.6MB）。
-18. **双端 CI 便携包构建跑通（`build-web.yml`）**：打 `v1.0.0` 标签触发，macOS + Windows 双端产物均构建+自检成功（Mac 65MB / Win 60.6MB）。修复了 5 个 CI 问题：① `macos-14` 已退役改为 `macos-15`；② 依赖安装改用 `uv pip --break-system-packages`（standalone Python 无 pip）；③ Windows 构建改用 `uv run --no-project`（规避 `python` 指向 Store stub）；④ `_ensure_standalone_python` 改为从 `uv python dir` glob `cpython-3.12*` 定位真 standalone（规避 Windows 上 `uv python find` 返回 venv 的 `Scripts\python.exe`）；⑤ 构建脚本与 verify 步骤统一 UTF-8 输出（规避 Windows cp1252 打印中文 UnicodeEncodeError）。新增「Verify portable package」自检步骤（校验内置 Python + 依赖导入 + 关键文件）。
+## 当前真实状态（截至 v1.0.3 / 2026-12-14）
 
-19. **v1.0.1 图标入包 + 双端 Release**：按用户截图复刻此前深蓝均衡器图标（`portable/assets/` 下 png/ico/icns + `portable/make_app_icon.py`）；Mac 包内置 `录音助手.app`（Finder 显示「录音分析助手」），Windows 包内置 `app_icon.ico/png` 与 `创建带图标快捷方式.ps1`。双端 CI 成功，`v1.0.1` Release 已发布。注意 GitHub 把中文资产名实际存成 `_Mac_.zip` / `_Windows_.zip`（页面标签仍显示中文名），下载直链需用 ASCII 名。
-20. **v1.0.2 修复 Windows ffmpeg 缺失**：Windows 用户录音后报 `[WinError 2] 系统找不到指定的文件`，根因是便携包内没有 ffmpeg（网页版瘦身时移除了 `imageio-ffmpeg`）。`requirements-web.txt` 加回 `imageio-ffmpeg`，`server.py` 的 `_resolve_ffmpeg_bin()` 改为跨平台解析（Windows 找 `.exe`、PATH 用 `;` 分隔）；CI 自检新增 ffmpeg 存在性校验；双端 CI 成功，`v1.0.2` Release 已发布（Win 包约 104MB，多出的是 ffmpeg）。
+- 公开仓库 `xianglong1506-cpu/recording-assistant-web` 的 `main` 与本地 `feat/web-unified-update` 均已对齐 `v1.0.3`（`dbe7e54`），`v1.0.3` 标签已推上远端。
+- `node scripts/handoff.mjs check` 全量通过（JS/Python 语法 0 出错，工作区干净，零个人数据文件）。
 
-## 当前真实状态（截至 v1.0.2 / 2026-12-13 21:40）
+## 下一步（含验收标准）
 
-- 仓库已**公开**：`xianglong1506-cpu/recording-assistant-web`，`main` = `v1.0.2`；热更新匿名拉取（version.json / server.py / 源码 zip）均已实测 HTTP 200。早期"仓库私有匿名 404"的问题**已解决**。
-- `.github/workflows/build-web.yml` 双端 CI 已多次真实运行成功，`v1.0.0`/`v1.0.1`/`v1.0.2` 三个 Release 均已发布双端资产。
-- 本地 Mac 便携包已重建至 1.0.2：`dist_portable/recording-assistant-web-1.0.2-mac.zip`（含内置 ffmpeg、均衡器图标 App 入口）。
-- 交接校验（`node scripts/handoff.mjs check`）通过：语法检查 0 出错，工作区干净，`allowPush=false`。
-
-## 下一步（交接给 Gemini 的后续设计待办）
-
-1. **Windows 便携包真机全流程实测**：CI 已构建+自检通过，但尚未在真实 Windows 机器验证双击启动 → 内置 Python 拉起服务 → 网页端打开 → 录音转写全流程。刚修的 ffmpeg 尤其要在真机确认云端 ASR 转写可用（原报错的录音可点「一键云端 AI 重试转写」复测）。
-2. **Gitee 镜像端到端实测**：`web_updater.py` 的 `_build_sources()` 代码已就绪，待创建 Gitee 镜像仓库 + 配置 `WORKBENCH_GITEE_REPO` 后实测容灾连通性。
-3. **网页版默认录音引擎**：`_isDesktopApp()` 在网页版恒为 false，Mac 网页版不会自动切到「系统麦克风」入口；需后端提供系统端侧转写可用性接口后重构默认引擎选择。
-4. **核对 `ANTIGRAVITY_MODIFICATION_SPEC.md` 的 Task 1–5 完成情况**：该规格书较旧，部分前提已过时（其中 `?v=20261211-22` 现为 `20261213-6`、`build_app.py` 已随桌面端删除）。接手后先逐条核对实际代码，勿照旧文档直接改。
+1. **验收 `v1.0.3` 双端 CI 与真机全流程**：
+   - 验收标准：① GitHub Actions `build-web.yml` 的 macOS 与 Windows 构建均成功，Releases 页面出现 `v1.0.3` 双端 zip 资产；② 本地旧版 `v1.0.2` 打开网页自动出现左下角「新版本 v1.0.3」提醒并可一键热更新；③ 真机实测实时录音转写 + GLM-5.3-Flash 纪要生成 + 安全重启按钮 + 点击「操作指南」新标签页打开不覆盖工作台。
+2. **与用户确认 `v1.0.4` 需求并新建 `versions/1.0.4.md`（严格遵守 Mac & Windows 双端同步修改）**，待选增强项见 `versions/1.0.3.md` 未勾选项：
+   - 本机状态一键自检面板（版本 / ffmpeg / 系统端侧转写 / 云端 AI / 更新源，Mac + Windows 双端一致）；
+   - Windows 静默无黑框启动优化（`portable/start_windows.bat` 与打包脚本同步调整，避免后台命令行黑框常驻）；
+   - Gitee 国内镜像容灾（`WORKBENCH_GITEE_REPO`）端到端实测；
+   - 清理界面残留「离线 Whisper」文案及核对旧待办（如首页导入弹窗支持 PDF/Excel/PPT/图片）。
 
 ## 半成品与已知问题
 
-- 端到端热更新实测已通过（本地模拟源 + 真实公开 GitHub 源）；Gitee 容灾分支代码就绪但未在真实镜像仓库验证。
-- `app.js` 的 Tauri 桥接函数保留（web 分支仍承载更新逻辑），函数名含 Desktop 属历史命名；`handoff.config.json` 的 checks 未新增 `build_portable.py`（按红线不擅自改动 checks）。
-- GitHub 中文资产名被存成 `_Mac_.zip`/`_Windows_.zip`，属已知平台行为，非缺陷。
+- `v1.0.3` 的 4 项改动（P0-1、P0-2、常驻版本/安全重启、操作指南修复）均已通过本地模拟单元测试与语法检查，但仍待用户在真实 Mac/Windows 环境下走完整 UI 实测（`versions/1.0.3.md` 中对应真机实测项仍待最终勾选）。
+- Windows 便携包真机双击启动与录音全流程、Gitee 国内镜像源尚未在真实环境实测。
+- GitHub 中文 Release 资产名会被自动存为 `_Mac_.zip` / `_Windows_.zip`，属平台既定行为。
 
 ## 被阻塞 / 待确认
 
-1. Windows 真机双击启动 + 录音转写全流程实测（需 Windows 环境）。
-2. Gitee 镜像仓库尚未创建，`WORKBENCH_GITEE_REPO` 待配置。
-3. 旧仓库 `recording-analysis-assistant` 仍保留在 GitHub（含 v1.0.0 桌面端代码与 Release 资产），是否归档/删除待用户决定。
-4. 用户表述的「后面的设计」具体范围待 Gemini 与用户确认：可能指视觉规范（`DESIGN.md`）落地，或 `ANTIGRAVITY_MODIFICATION_SPEC.md` 的功能待办，或上述后续工程项。接手时宜先问清优先级。
+1. 需用户确认 `v1.0.4` 下一批要优先落地的增强项顺序。
+2. Windows 真机实测需在 Windows 环境下完成。
+3. 旧仓库 `recording-analysis-assistant` 是否归档/删除待用户决定。
 
 ## 决定与原因
 
-- **取消桌面端，统一使用 Mac & Windows 通用网页端**：桌面版在多台不同电脑上的适配（杀毒软件误报、系统签名、芯片/系统差异）和发版维护成本过高；统一网页端配合本地一键启动器，既保留数据存本机的隐私优势，又能实现几百 KB 级别的秒级热更新。
-- **热更新采用「启动零阻塞 + 后台静默检查（3 秒超时）+ 白名单覆盖」**：避免网络波动卡死启动，同时从机制上保证个人数据与 API Key 绝对不被上传或覆盖。
-- **分发采用「内置便携 Python」（python-build-standalone + uv）**：同事解压即用、免装 Python，绿色包 zip 约 96MB，兼顾体验与体积；Mac 已实测，Windows 需在目标平台构建。
-- **热更新源采用「GitHub 优先 + Gitee 镜像容灾」**：缓解国内直连 GitHub 慢/不稳的问题，保持单源 3 秒超时静默降级、不阻塞启动。
-- **双端 CI 自动构建（build-web.yml）**：macos + windows 双 runner 自动产出便携包，解决 Windows 便携包在 Mac 上无法交叉构建的问题；触发用 workflow_dispatch 或 v* 标签。
+- **Mac & Windows 双端同步修改（用户硬性指令）**：以后每次功能开发、Bug 修复、启动脚本或打包改动必须同时兼顾并同步修改 Mac 与 Windows 双端，避免只修单端导致另一端退化或报错。
+- **采用 `versions/1.0.x.md` 增量版本管理（用户明确约定）**：在 `versions/` 子目录为每个待发布版本建立独立文档，边改边验证并随代码入库；攒齐多个功能、经用户确认发版时再统一升版本号并合入 `main` 推送。
+- **混合分层转写（路线 B）**：网页版不打包重型 `faster-whisper`，Mac 端自动走系统端侧实时转写，Windows/通用网页端实时分片优先走已配置的云端 AI 模型（9 秒一片），录完后统一用完整音频做 25 秒大片云端精转，兼顾双端零安装体验与最终逐字稿精度。
+- **取消桌面端、统一网页版 + 内置便携 Python + 3 秒超时白名单热更新**：保持个人数据（`data/`、`config.json`）严格留在本机且永不随更新覆盖。
