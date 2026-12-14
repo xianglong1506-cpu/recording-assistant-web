@@ -525,6 +525,7 @@ async function loadConfig() {
   _normalizeCategoriesPayload(data);
   updateApiStatusUI();
   populateCategorySelects();
+  loadSystemCapabilities();
 }
 
 function updateApiStatusUI() {
@@ -1541,6 +1542,57 @@ function _releaseRecWakeLock() {
   } catch (e) {}
 }
 
+let appCapabilities = {
+  system_speech_available: false,
+  cloud_asr_configured: false,
+  cloud_asr_model: '',
+  cloud_asr_provider: '',
+  local_whisper_models: [],
+  ffmpeg_ready: false,
+};
+
+function _updateBuiltinEngineBadge() {
+  const badge = document.getElementById('rec-engine-badge');
+  if (!badge) return;
+  if (appCapabilities.cloud_asr_configured) {
+    const m = appCapabilities.cloud_asr_model || '云端语音';
+    badge.textContent = `云端 AI · ${m} · 每 9 秒刷新`;
+    badge.className = 'rec-engine-badge';
+  } else if (Array.isArray(appCapabilities.local_whisper_models) && appCapabilities.local_whisper_models.length) {
+    badge.textContent = `本地转写 · ${appCapabilities.local_whisper_models[0]} · 每 9 秒刷新`;
+    badge.className = 'rec-engine-badge';
+  } else {
+    badge.textContent = '未配置 API Key · 仅录音';
+    badge.className = 'rec-engine-badge speech';
+  }
+}
+
+async function loadSystemCapabilities() {
+  try {
+    const res = await fetch('/api/system/capabilities');
+    if (!res.ok) return appCapabilities;
+    const data = await res.json();
+    appCapabilities = {
+      system_speech_available: Boolean(data.system_speech_available),
+      cloud_asr_configured: Boolean(data.cloud_asr_configured),
+      cloud_asr_model: data.cloud_asr_model || '',
+      cloud_asr_provider: data.cloud_asr_provider || '',
+      local_whisper_models: Array.isArray(data.local_whisper_models) ? data.local_whisper_models : [],
+      ffmpeg_ready: Boolean(data.ffmpeg_ready),
+    };
+    const tabMac = document.getElementById('rec-tab-mac');
+    if (tabMac) {
+      tabMac.classList.toggle('hidden', !appCapabilities.system_speech_available);
+    }
+    if (!recState.recording) {
+      _updateBuiltinEngineBadge();
+    }
+  } catch (e) {
+    // Keep defaults silently when capabilities check fails
+  }
+  return appCapabilities;
+}
+
 async function openRecordView() {
   pauseAllAudio();
   _hideAllMainViews();
@@ -1555,13 +1607,16 @@ async function openRecordView() {
   populateMicDevices();
   loadWhisperStatus();
   loadInstalledRecorders();
-  // 本机若可用「系统端侧转写」，优先使用「系统麦克风」入口（毫秒级流式）；
-  // 「在线录音」依赖本地 Whisper 引擎（faster-whisper），未安装该引擎时不可用。
+  await loadSystemCapabilities();
+  // 本机若支持系统端侧转写，首次打开自动切到「系统麦克风」（毫秒级流式）；
+  // 不支持时隐藏系统麦克风入口，直接使用云端 AI 在线录音。
   if (!_recModeAutoPicked) {
     _recModeAutoPicked = true;
-    if (_isDesktopApp()) {
+    if (appCapabilities.system_speech_available) {
       switchRecordMode('mac');
     }
+  } else if (!appCapabilities.system_speech_available && currentRecordMode === 'mac') {
+    switchRecordMode('builtin');
   }
 }
 
@@ -2315,7 +2370,8 @@ async function _flushLiveChunk() {
   recState.lastChunkSec = snapEnd;
   const stateLabel = document.getElementById('rec-state-label');
   const badge = document.getElementById('rec-engine-badge');
-  stateLabel.textContent = '录音中 · 正在本地实时识别...';
+  const isCloud = Boolean(appCapabilities.cloud_asr_configured);
+  stateLabel.textContent = isCloud ? '录音中 · 云端 AI 实时识别中...' : '录音中 · 实时识别中...';
   try {
     const fd = new FormData();
     fd.append('file', wavBlob, 'chunk.wav');
@@ -2323,25 +2379,33 @@ async function _flushLiveChunk() {
     const res = await fetch('/api/transcribe-chunk', { method: 'POST', body: fd });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
+      const reason = data.error || `实时转写接口异常 (${res.status})`;
+      if (res.status === 400 || data.code === 'no_asr_engine') {
+        recState.whisperFailed = true;
+        _showLiveError(`⚠️ ${reason}`);
+        if (badge) {
+          badge.textContent = '仅保存录音 · 需配置 API Key';
+          badge.className = 'rec-engine-badge speech';
+        }
+        return;
+      }
       recState.whisperFailCount = (recState.whisperFailCount || 0) + 1;
-      const reason = data.error || `本地转写接口异常 (${res.status})`;
       if (recState.whisperFailCount >= 3) {
         recState.whisperFailed = true;
-        if (recState.speechActive) {
-          _showLiveError(`⚠️ ${reason}（已自动切换为浏览器实时语音转写，完整录音仍将在结束后保存）`);
-          if (badge) { badge.textContent = '浏览器实时语音（兜底模式）'; badge.className = 'rec-engine-badge speech'; }
-        } else {
-          _showLiveError(`⚠️ ${reason}`);
-        }
+        _showLiveError(`⚠️ ${reason}（已继续完整录制，结束后可自动全量精转）`);
       } else {
-        _showLiveError(`⚠️ 本地识别偶发波动（${recState.whisperFailCount}/3），下一段将自动重试...`);
+        _showLiveError(`⚠️ 实时识别偶发波动（${recState.whisperFailCount}/3），下一段将自动重试...`);
       }
       return;
     }
     recState.whisperFailCount = 0;
     _showLiveError('');
-    if (badge && data.model_used) {
-      badge.textContent = `本地 Whisper · ${data.model_used}`;
+    if (badge) {
+      if (data.engine === 'cloud') {
+        badge.textContent = `云端 AI · ${data.model_used || appCapabilities.cloud_asr_model || '实时转写'}`;
+      } else {
+        badge.textContent = `本地转写 · ${data.model_used || 'Whisper'}`;
+      }
       badge.className = 'rec-engine-badge';
     }
     if (data.text) {
@@ -2355,8 +2419,10 @@ async function _flushLiveChunk() {
     recState.liveInFlight = false;
     if (recState.recording && !recState.paused) {
       stateLabel.textContent = recState.whisperFailed
-        ? (recState.speechActive ? '录音中 · 浏览器实时语音接管中' : '录音中 · 录完后可重新转写')
-        : '录音中 · 本地实时转写已开启（防息屏保护中）';
+        ? '录音中 · 仅保存完整音频（结束后可重新转写）'
+        : (appCapabilities.cloud_asr_configured
+          ? '录音中 · 云端 AI 实时转写已开启（每 9 秒刷新）'
+          : '录音中 · 实时转写已开启（防息屏保护中）');
     }
   }
 }
@@ -2404,8 +2470,7 @@ async function startBuiltinRecording() {
     recState.paused = false;
     _acquireRecWakeLock();
     _showLiveError('');
-    const badge = document.getElementById('rec-engine-badge');
-    if (badge) { badge.textContent = '本地 Whisper · 每 5 秒刷新'; badge.className = 'rec-engine-badge'; }
+    _updateBuiltinEngineBadge();
 
     mr.ondataavailable = e => { if (e.data && e.data.size > 0) recState.recordedChunks.push(e.data); };
     mr.start(1000);
@@ -2457,13 +2522,21 @@ async function startBuiltinRecording() {
         _updateRecordingFloatBanner();
       }
     }, 1000);
-    recState.chunkTimerId = setInterval(_flushLiveChunk, 5000);
-    _startBrowserSpeechPreview();
+    recState.chunkTimerId = setInterval(_flushLiveChunk, 9000);
 
+    const liveEnabled = document.getElementById('rec-live-enable').checked;
+    const hasLiveEngine = Boolean(
+      appCapabilities.cloud_asr_configured ||
+      (Array.isArray(appCapabilities.local_whisper_models) && appCapabilities.local_whisper_models.length)
+    );
     document.getElementById('rec-dot').className = 'rec-dot live';
-    document.getElementById('rec-state-label').textContent = document.getElementById('rec-live-enable').checked
-      ? '录音中 · 本地实时转写已开启（防息屏保护中）'
-      : '录音中 · 结束后自动转写（防息屏保护中）';
+    document.getElementById('rec-state-label').textContent = !liveEnabled
+      ? '录音中 · 结束后自动转写（防息屏保护中）'
+      : (appCapabilities.cloud_asr_configured
+        ? '录音中 · 云端 AI 实时转写已开启（每 9 秒刷新）'
+        : (hasLiveEngine
+          ? '录音中 · 本地实时转写已开启（每 9 秒刷新）'
+          : '录音中 · 仅保存完整音频（需配置 API Key 开启实时转写）'));
     document.getElementById('btn-rec-start').classList.add('hidden');
     document.getElementById('btn-rec-pause').classList.remove('hidden');
     document.getElementById('btn-rec-pause').textContent = '⏸ 暂停';
@@ -2471,7 +2544,9 @@ async function startBuiltinRecording() {
     document.getElementById('btn-rec-discard').classList.remove('hidden');
     const liveBox = document.getElementById('rec-live-box');
     liveBox.dataset.empty = '1';
-    liveBox.innerHTML = '<div style="color:var(--text-muted);font-size:13.5px;padding-top:16px;">🎙️ 正在聆听，请开始讲话...（每 4 秒刷新本地实时转写，同时显示即时语音预览）</div>';
+    liveBox.innerHTML = hasLiveEngine
+      ? '<div style="color:var(--text-muted);font-size:13.5px;padding-top:16px;">🎙️ 正在聆听，请开始讲话...（每 9 秒自动刷新云端 AI 实时转写，结束后自动精转全量音频）</div>'
+      : '<div style="color:var(--text-muted);font-size:13.5px;padding-top:16px;">🎙️ 正在安全录制完整音频... 当前未配置支持语音转写的 API Key，可在左下角「设置」中填写智谱等 API Key 后开启实时转写。</div>';
     _updateRecordingFloatBanner();
   } catch (e) {
     showToast('无法访问麦克风，请在浏览器或系统设置中允许麦克风权限：' + e.message, 4500);
@@ -2491,9 +2566,10 @@ function togglePauseBuiltinRecording() {
   } else {
     recState.paused = false;
     if (recState.mediaRecorder.state === 'paused') recState.mediaRecorder.resume();
-    _startBrowserSpeechPreview();
     document.getElementById('rec-dot').className = 'rec-dot live';
-    document.getElementById('rec-state-label').textContent = '录音中 · 本地实时转写已开启';
+    document.getElementById('rec-state-label').textContent = appCapabilities.cloud_asr_configured
+      ? '录音中 · 云端 AI 实时转写已开启（每 9 秒刷新）'
+      : '录音中 · 实时转写已开启';
     btn.textContent = '⏸ 暂停';
   }
   _updateRecordingFloatBanner();

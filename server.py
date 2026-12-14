@@ -3354,6 +3354,21 @@ def api_app_info():
     }
 
 
+@app.get("/api/system/capabilities")
+def api_system_capabilities():
+    cfg = load_config()
+    asr_cfg = _resolve_cloud_asr_config(cfg)
+    ffmpeg_ok = bool(FFMPEG_BIN and (Path(FFMPEG_BIN).is_file() or shutil.which(FFMPEG_BIN)))
+    return {
+        "system_speech_available": bool(sys.platform == "darwin" and APPLE_SPEECH_HELPER.is_file()),
+        "cloud_asr_configured": bool(asr_cfg),
+        "cloud_asr_model": asr_cfg["model"] if asr_cfg else "",
+        "cloud_asr_provider": asr_cfg["provider"] if asr_cfg else "",
+        "local_whisper_models": _list_cached_whisper_models(),
+        "ffmpeg_ready": ffmpeg_ok,
+    }
+
+
 @app.get("/", response_class=HTMLResponse)
 def serve_index():
     index_path = STATIC_DIR / "index.html"
@@ -4193,15 +4208,17 @@ def api_transcribe_chunk(
 ):
     """Real-time chunk transcription for the built-in in-app recorder.
 
-    刻意使用同步 endpoint：FastAPI 会将其放入线程池执行，使 CPU 密集的
-    faster-whisper 模型加载/推理不再阻塞事件循环。此前 async 版本在此同步
-    调用会冻结整个 event loop，导致前端请求超时并报 "Load failed"。
+    路线 B 混合分层策略：
+    1. 优先使用已配置的云端语音转写（如智谱 glm-asr-2512），跨平台零依赖且识别精度高；
+    2. 若未配置云端语音转写，仅在本地已缓存 Whisper 模型时回退本地推理；
+    3. 两者均不可用时直接返回 400 明确提示，不再静默失败或阻塞下载模型。
     """
     raw = file.file.read()
     if len(raw) < 1000:
-        return {"text": "", "model_used": _whisper_model_name}
+        return {"text": "", "engine": "", "model_used": ""}
 
     cfg = load_config()
+    asr_cfg = _resolve_cloud_asr_config(cfg)
     chosen_model = whisper_model.strip() or cfg.get("whisper_model", "small")
     lang = cfg.get("language") or "zh"
 
@@ -4220,19 +4237,43 @@ def api_transcribe_chunk(
             convert_to_wav16k(src_path, wav_path)
             target_wav = wav_path
 
-        with _live_transcribe_lock:
-            model = get_whisper_model(chosen_model)
-            audio_np = _load_wav16k_float32(target_wav)
-            segs_iter, _ = model.transcribe(
-                audio_np,
-                language=None if lang == "auto" else lang,
-                vad_filter=True,
-                vad_parameters={"min_silence_duration_ms": 250},
-                beam_size=1,
-                condition_on_previous_text=False,
-            )
-            text = " ".join(s.text.strip() for s in segs_iter if s.text.strip()).strip()
-        return {"text": text, "model_used": _whisper_model_name}
+        if asr_cfg:
+            text = _transcribe_wav_chunk_cloud(asr_cfg, target_wav)
+            return {
+                "text": text,
+                "engine": "cloud",
+                "model_used": asr_cfg["model"],
+            }
+
+        cached_models = _list_cached_whisper_models()
+        if cached_models:
+            fallback_model = chosen_model if chosen_model in cached_models else cached_models[0]
+            with _live_transcribe_lock:
+                model = get_whisper_model(fallback_model)
+                audio_np = _load_wav16k_float32(target_wav)
+                segs_iter, _ = model.transcribe(
+                    audio_np,
+                    language=None if lang == "auto" else lang,
+                    vad_filter=True,
+                    vad_parameters={"min_silence_duration_ms": 250},
+                    beam_size=1,
+                    condition_on_previous_text=False,
+                )
+                text = " ".join(s.text.strip() for s in segs_iter if s.text.strip()).strip()
+            return {
+                "text": text,
+                "engine": "whisper",
+                "model_used": _whisper_model_name or fallback_model,
+            }
+
+        return JSONResponse(
+            status_code=400,
+            content={
+                "text": "",
+                "code": "no_asr_engine",
+                "error": "尚未配置支持云端语音转写的 API Key，已继续保存完整录音；配置智谱等 API Key 后即可开启实时云端转写。",
+            },
+        )
     except Exception as e:
         print(f"[transcribe-chunk error] {e}", file=sys.stderr, flush=True)
         return JSONResponse(status_code=500, content={"text": "", "error": str(e)})

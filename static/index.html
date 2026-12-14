@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>录音助手 · 智能语音纪要</title>
-<link rel="stylesheet" href="/static/styles.css?v=20261213-6" />
+<link rel="stylesheet" href="/static/styles.css?v=20261214-1" />
 </head>
 <body>
 <div class="app-shell" id="app-shell">
@@ -364,14 +364,14 @@
           <div class="record-live-header">
             <div style="display:flex;align-items:center;gap:8px;min-width:0;">
               <span>📝 实时转写流</span>
-              <span id="rec-engine-badge" class="rec-engine-badge">本地 Whisper · 每 4 秒刷新</span>
+              <span id="rec-engine-badge" class="rec-engine-badge">云端 AI · 每 9 秒刷新</span>
             </div>
             <button type="button" class="btn" style="padding:4px 9px;font-size:12px;" onclick="copyLiveTranscript()">📋 复制实时文字</button>
           </div>
           <div id="rec-live-error" class="rec-live-error hidden"></div>
           <div class="record-live-stream-wrap">
             <div class="record-live-stream" id="rec-live-box" data-empty="1">
-              <div style="color:var(--text-muted);font-size:13.5px;padding-top:16px;">点击上方「● 开始录音」即可启动本地麦克风采集；开启「边录边实时转写」后，将自动实时输出带时间戳的逐字稿，且录音过程中可随时切换查看历史会议，不会中断录音。</div>
+              <div style="color:var(--text-muted);font-size:13.5px;padding-top:16px;">点击上方「● 开始录音」即可启动麦克风采集；开启「边录边实时转写」后，每 9 秒自动刷新云端 AI 实时逐字稿，结束后自动精转全量音频，且录音过程中可随时切换查看历史会议。</div>
             </div>
             <div id="rec-live-interim" class="rec-live-interim hidden"></div>
           </div>
@@ -1181,7 +1181,7 @@
 
 <div id="ctx-menu" class="ctx-menu hidden" onclick="event.stopPropagation()"></div>
 <div class="toast" id="toast"></div>
-<script src="/static/app.js?v=20261213-6"></script>
+<script src="/static/app.js?v=20261214-1"></script>
 
 <div id="post-record-archetype-card" class="post-rec-arch-card hidden" role="dialog" aria-label="选择 HTML 报告模版">
   <div class="post-rec-arch-head">
