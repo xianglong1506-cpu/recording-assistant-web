@@ -1387,6 +1387,7 @@ function openConfigModal() {
   };
   _fillConfigFormFromProfile(prof);
   document.getElementById('modal-config').classList.add('open');
+  runSystemDiagnostics(false);
 }
 
 function applyProviderPreset(val) {
@@ -1643,7 +1644,7 @@ function updateWhisperDownloadBtn() {
     btn.classList.add('hidden');
   } else {
     btn.classList.remove('hidden');
-    btn.textContent = `⬇️ 一键下载离线 Whisper (${chosen})`;
+    btn.textContent = `⬇️ 下载高精度备选模型 (${chosen})`;
   }
 }
 
@@ -1703,7 +1704,7 @@ async function downloadWhisperModel() {
       return;
     }
     if (hint) { hint.style.color = '#1D4ED8'; hint.textContent = `⏳ 正在后台下载 ${modelName} 到本地模型目录，请稍候...`; }
-    showToast(`已开始下载离线 Whisper (${modelName})，下载完自动生效`, 3600);
+    showToast(`已开始下载备选语音模型 (${modelName})，下载完自动生效`, 3600);
     _pollWhisperDownload();
   } catch (e) {
     showToast('下载失败：' + e.message, 4000);
@@ -1995,9 +1996,9 @@ async function startMacRecording() {
       box.dataset.empty = 'listening';
       box.innerHTML = liveEngine === 'apple'
         ? '<div style="color:var(--text-muted);font-size:13.5px;padding-top:16px;">🎙️ 已连接系统端侧语音识别引擎，开始说话即可毫秒级流式出字...</div>'
-        : '<div style="color:var(--text-muted);font-size:13.5px;padding-top:16px;">🎙️ 正在通过系统麦克风录音并实时聆听，说话后每 3~4 秒自动输出本地 Whisper 转写文字...</div>';
+        : '<div style="color:var(--text-muted);font-size:13.5px;padding-top:16px;">🎙️ 正在通过系统麦克风录音并实时聆听，说话后将自动输出云端/备选转写文字...</div>';
     }
-    _setMacRecUI(true, 0, 0, liveEngine === 'apple' ? '系统端侧识别 · 实时流式中' : `本地 Whisper (${model}) · 实时转写已开启`);
+    _setMacRecUI(true, 0, 0, liveEngine === 'apple' ? '系统端侧识别 · 实时流式中' : `备选转写引擎 (${model}) · 实时转写已开启`);
     clearInterval(macRecPollTimer);
     macRecPollTimer = setInterval(pollMacRecordStatus, 400);
     showToast('🎙️ 系统麦克风录音与实时转写已开始');
@@ -6985,6 +6986,72 @@ async function restartLocalServer() {
     showToast('安全重启失败：' + e.message, 4000);
     if (sideBtn) sideBtn.disabled = false;
     if (cfgBtn) { cfgBtn.disabled = false; cfgBtn.textContent = '安全重启'; }
+  }
+}
+
+async function runSystemDiagnostics(manual = false) {
+  const grid = document.getElementById('sys-diag-grid');
+  const btn = document.getElementById('btn-run-diag');
+  if (!grid) return;
+  if (manual && btn) { btn.disabled = true; btn.textContent = '体检中...'; }
+  try {
+    const res = await fetch('/api/system/diagnostics');
+    if (!res.ok) throw new Error('体检接口返回异常');
+    const data = await res.json();
+    const checks = data.checks || {};
+    const rows = [
+      {
+        status: 'ok',
+        name: `当前版本 v${data.version || '1.0.3'}`,
+        detail: `${data.supervisor_managed ? '守护托管运行' : '独立运行'} · ${data.meeting_count || 0} 条记录 · ${data.pending_todos || 0} 条待办`,
+      },
+    ];
+    Object.entries(checks).forEach(([k, item]) => {
+      if (!item) return;
+      const dot = item.ok ? 'ok' : (k === 'system_speech' || k === 'updater' ? 'warn' : 'err');
+      rows.push({ status: dot, name: item.label || k, detail: item.detail || '' });
+    });
+    grid.innerHTML = rows.map(r => `
+      <div class="sys-diag-item">
+        <span class="diag-dot ${r.status}"></span>
+        <div style="min-width:0;flex:1;">
+          <div class="sys-diag-name">${escapeHtml(r.name)}</div>
+          <div class="sys-diag-detail">${escapeHtml(r.detail)}</div>
+        </div>
+      </div>
+    `).join('');
+    if (manual) showToast('已完成本机运行状态自检');
+  } catch (e) {
+    grid.innerHTML = `<div style="font-size:12px;color:#DC2626;">自检失败：${escapeHtml(e.message)}</div>`;
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '↻ 立即体检'; }
+  }
+}
+
+async function shutdownLocalServer() {
+  if (_isDesktopApp()) {
+    showToast('桌面客户端请直接关闭应用窗口');
+    return;
+  }
+  const isRecording = Boolean((typeof recState !== 'undefined' && recState.recording) || (typeof macRecActive !== 'undefined' && macRecActive));
+  const ok = await uiConfirm({
+    title: isRecording ? '当前正在录音，确定退出服务？' : '安全退出后台服务',
+    message: isRecording
+      ? '检测到正在录音，此时退出将中断并丢失尚未保存的录音。建议先结束并保存录音后再退出！'
+      : '将安全关闭本地后台服务并释放端口（会议与配置已自动保存），之后请直接关闭当前工作台窗口。',
+    confirmText: isRecording ? '强制退出服务' : '安全退出',
+    danger: true,
+  });
+  if (!ok) return;
+
+  try {
+    const res = await fetch(`/api/app/shutdown?force=${isRecording ? 'true' : 'false'}`, { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || '退出失败');
+    closeModal('modal-config');
+    showToast(data.message || '后台服务已安全退出，现在可以关闭窗口', 8000);
+  } catch (e) {
+    showToast('安全退出失败：' + e.message, 4000);
   }
 }
 

@@ -1,10 +1,10 @@
 # PROGRESS.md — 录音分析助手接力进度
 
 <!-- auto:start 脚本写入，勿手改 -->
-- 序号：H009
-- 时间：2026-12-14 20:27
+- 序号：H010
+- 时间：2026-12-14 21:11
 - 分支：feat/web-unified-update
-- 交接方：Gemini
+- 交接方：Antigravity
 - 结论：通过
 - JS 语法检查：2 个文件，0 个出错
 - node --check static/app.js：退出码 0
@@ -20,56 +20,44 @@ $ /Users/longxiang/.gemini/users/user1/meeting-tools-venv/bin/python -m py_compi
 
 ## 本轮目标
 
-建立 `versions/1.0.x.md` 增量版本设计与验证流程（Mac & Windows 双端同步修改），完成 `v1.0.3` 核心修复与体验升级（P0-2 大模型 JSON 解析容错重试、P0-1 路线 B 混合分层转写与能力检测、左下角常驻版本号与新版本持续红点提醒、双端安全重启按钮、操作指南新标签页打开修复），并正式合入 `main`、推送 `v1.0.3` 标签触发双端发布后交接给 Antigravity。
+在 `feat/web-unified-update` 分支先完成 `v1.0.4` 全部本地修改与验证（Mac & Windows 双端同步修改、暂不推 GitHub），聚焦「像 App 一样的独立窗口快捷启动（Windows 零黑框）+ 本机状态一键自检 + 安全退出服务 + 热更新白名单补全 + 清理旧版 Whisper 文案与优化双端 CI」，待用户本机实测满意后再统一升至 `1.0.4` 合入 `main` 推送发布。
 
 ## 已完成
 
-1–20.（历史基线 `v1.0.0`–`v1.0.2`，详见 `git log`）：已完成去 Tauri 化并统一为 Mac & Windows 通用本地网页版、非阻塞 3 秒超时热更新（`web_updater.py` + `portable/start_web.py`）、公开仓库 `xianglong1506-cpu/recording-assistant-web`、双端 GitHub Actions 便携包构建（`build-web.yml`）、深蓝均衡器图标入包、以及 `v1.0.2` 内置 `imageio-ffmpeg` 跨平台修复。
+1–26.（`v1.0.0`–`v1.0.3` 历史基线，详见 `versions/1.0.3.md` 与 `git log`）：含去 Tauri 化通用网页版、3 秒超时白名单热更新、P0-2 大模型 JSON 容错重试、P0-1 混合分层转写、左下角常驻版本与安全重启、操作指南新标签页打开修复。
 
-21. **建立 `versions/1.0.x.md` 版本管理机制**：新建并维护 `versions/1.0.3.md`（纳入 Git 提交），作为每版设计、双端改动清单、验收记录与发版前检查的单一记录文档。
-22. **P0-2 修复大模型纪要生成稳定性（`11e603e`，`server.py`）**：
-    - `call_llm()` 在 `json_mode=True` 且 `content` 为空时，不再把 `reasoning_content` 思考过程当 JSON 返回；
-    - `_extract_json_block()` 补齐未闭合 `<think>` 与多代码块倒序提取；
-    - `run_ai_analysis()` 新增 2 轮自动容错重试 + 结构化 Markdown 兜底提取；
-    - `generate_offline_fallback_analysis()` 区分「未配置 API Key」与「大模型调用/解析异常」，不再误报未配置 Key；通过本地 5 项单元测试。
-23. **P0-1 路线 B 混合分层转写重构（`435982f`，`server.py` / `static/app.js` / `static/index.html`）**：
-    - 后端新增 `GET /api/system/capabilities`（探测端侧语音转写、云端 ASR、本地 Whisper 缓存与 `ffmpeg`）；
-    - `POST /api/transcribe-chunk` 改为优先走已配置的云端语音模型（如 `glm-asr-2512`），未配置云端时仅在本地有缓存 Whisper 才回退，否则返回 HTTP `400`（`no_asr_engine`）明确提示；
-    - 前端首次打开录音页按真实能力自动路由（Mac 有端侧转写自动切「系统麦克风」，Windows 自动隐藏该入口直接落云端在线录音）；在线切片周期调为 9 秒、默认关闭易乱码的浏览器 Web Speech 绿条、动态刷新引擎徽标与状态文案；通过本地 4 项单元测试。
-24. **左下角常驻版本号、新版本持续提醒与双端安全重启（`6357888`，`server.py` / `portable/start_web.py` / `static/index.html` / `static/styles.css` / `static/app.js`）**：
-    - 左侧边栏底部常驻显示当前版本号，后台检测到新版本时持续亮起琥珀底 + 红点徽标「新版本 vX.Y.Z」，关掉横幅后点击版本号可随时重新唤出更新；
-    - 新增 `POST /api/app/restart` 及左下角/设置弹窗双入口「安全重启」按钮，兼容 `portable/start_web.py` 退出码 `42` 守护拉起和独立运行模式（POSIX `start_new_session` / Windows `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP`），录音中点击会有红色防误触提醒，重启后延迟轮询 `/api/health` 自动刷新页面；通过本地 3 项单元测试。
-25. **修复点击「操作指南」误覆盖当前工作台页面（`6b27afd`，`static/app.js` / `static/index.html`）**：
-    - `showUserGuide()` 去除 `window.open(..., 'noopener')` 返回 `null` 后误触发 `window.location.href = url` 的陷阱，改为临时 `<a target="_blank" rel="noopener noreferrer">` 触发新标签页打开。
-26. **正式发布 `v1.0.3`（`dbe7e54`）**：
-    - `version.json`、`server.py`（`APP_VERSION`）、`static/index.html`（`?v=20261214-4`）、`static/app.js`、`versions/1.0.3.md` 已统一升至 `1.0.3`，快进合入 `main` 并打标签 `v1.0.3`；用户已在终端执行 `git push origin main v1.0.3` 推送成功，触发 GitHub Actions 双端构建与网页端热更新。
+27. **双端沉浸式 App 独立窗口 + Windows 无黑框快捷启动（`portable/start_web.py` / `portable/start_windows.bat` / `portable/build_portable.py`）**：
+    - `portable/start_web.py` 新增 `_open_app_window()`（Mac & Windows 均优先使用 Chrome/Edge `--app=` 独立窗口启动，无浏览器地址栏，未安装时回退默认浏览器），支持 `data/startup.log` 日志落盘、`SHUTDOWN_EXIT_CODE = 43` 安全退出守护以及 Windows `CREATE_NO_WINDOW` 隐藏子黑框；
+    - `portable/build_portable.py` 与 `portable/start_windows.bat` 新增彻底无黑框 `启动录音分析助手.vbs`、一键双击 `生成桌面图标.bat`（生成带深蓝均衡器图标的桌面快捷方式）与排障 `start_debug.bat`。
+28. **后端自检、安全退出与热更新白名单补全（`server.py` / `web_updater.py`）**：
+    - 新增 `GET /api/system/diagnostics`（汇总版本、托管状态、`ffmpeg`、端侧转写、云端 LLM/ASR 与更新源 3 秒可达性）与 `POST /api/app/shutdown`（录音中 HTTP 409 防误触，支持 `43` 退出码彻底结束守护）；
+    - `web_updater.py` 白名单扩展为 `ALLOWED_DIRS = ("static", "skills")` 与 `ALLOWED_SUBFILES = ("portable/start_web.py",)`，保留覆盖前 `.update_backup/` 备份回滚且严禁触碰 `data/` 与 `config.json`。
+29. **前端一键自检面板、安全退出按钮与旧文案清零（`static/index.html` / `static/styles.css` / `static/app.js`）**：
+    - 模型配置弹窗新增 `#sys-diag-card`（一键自检 6 项状态灯）与 `#btn-safe-shutdown` 安全退出按钮；清理 `static/app.js` 4 处残留「离线/本地 Whisper」旧文案；两处 `?v=` 递增至 `20261214-5`。
+30. **双端 CI 构建优化 & 本机端侧助手编译（`.github/workflows/build-web.yml`）**：
+    - `macos-15` 调为 `macos-latest` 减少排队超时；Release 资产改为标准英文 `RecordingAssistant-Mac.zip` 与 `RecordingAssistant-Windows.zip`；Windows 校验补充检查无黑框与桌面图标脚本；
+    - 本机已重新编译签名 `会议纪要工作台.app/Contents/MacOS/mac_speech_helper`（未被 Git 追踪），恢复本机 `system_speech_available: true`；6 项本地自动化单元测试全部通过。
 
-## 当前真实状态（截至 v1.0.3 / 2026-12-14）
+## 当前真实状态（截至 2026-12-14 本地 v1.0.4 开发版）
 
-- 公开仓库 `xianglong1506-cpu/recording-assistant-web` 的 `main` 与本地 `feat/web-unified-update` 均已对齐 `v1.0.3`（`dbe7e54`），`v1.0.3` 标签已推上远端。
-- `node scripts/handoff.mjs check` 全量通过（JS/Python 语法 0 出错，工作区干净，零个人数据文件）。
+- 本地分支 `feat/web-unified-update` 已完成 `v1.0.4` 全部代码修改并已通过本地自动化单测；`main` 仍保持在 `v1.0.3` 未动。
+- `v1.0.3` 云端重跑 `49285707597` 中 `build-win` 已成功，`build-mac` 正在排队（后续发 `v1.0.4` 时将使用优化后的 `macos-latest` 与标准英文资产名）。
 
 ## 下一步（含验收标准）
 
-1. **验收 `v1.0.3` 双端 CI 与真机全流程**：
-   - 验收标准：① GitHub Actions `build-web.yml` 的 macOS 与 Windows 构建均成功，Releases 页面出现 `v1.0.3` 双端 zip 资产；② 本地旧版 `v1.0.2` 打开网页自动出现左下角「新版本 v1.0.3」提醒并可一键热更新；③ 真机实测实时录音转写 + GLM-5.3-Flash 纪要生成 + 安全重启按钮 + 点击「操作指南」新标签页打开不覆盖工作台。
-2. **与用户确认 `v1.0.4` 需求并新建 `versions/1.0.4.md`（严格遵守 Mac & Windows 双端同步修改）**，待选增强项见 `versions/1.0.3.md` 未勾选项：
-   - 本机状态一键自检面板（版本 / ffmpeg / 系统端侧转写 / 云端 AI / 更新源，Mac + Windows 双端一致）；
-   - Windows 静默无黑框启动优化（`portable/start_windows.bat` 与打包脚本同步调整，避免后台命令行黑框常驻）；
-   - Gitee 国内镜像容灾（`WORKBENCH_GITEE_REPO`）端到端实测；
-   - 清理界面残留「离线 Whisper」文案及核对旧待办（如首页导入弹窗支持 PDF/Excel/PPT/图片）。
+1. **用户在本地实测 `v1.0.4` 新功能**（本机已重编译端侧助手并重启服务）：
+   - 验收标准：① 硬刷新网页，打开右上角「模型配置 → 高级设置」查看「本机运行状态自检」6 项绿灯（含系统端侧转写就绪）；② 体验独立应用窗口启动 `python portable/start_web.py` 与「安全退出」防误触提示。
+2. **确认满意后正式发版 `v1.0.4`（经用户明确授权后执行）**：
+   - 验收标准：`version.json` / `server.py` / `versions/1.0.4.md` 统一升为 `1.0.4`，并入 `main` 并推送 `main` 与 `v1.0.4` 标签触发 Mac & Windows 双端 CI 发布。
 
 ## 半成品与已知问题
 
-- `v1.0.3` 的 4 项改动（P0-1、P0-2、常驻版本/安全重启、操作指南修复）均已通过本地模拟单元测试与语法检查，但仍待用户在真实 Mac/Windows 环境下走完整 UI 实测（`versions/1.0.3.md` 中对应真机实测项仍待最终勾选）。
-- Windows 便携包真机双击启动与录音全流程、Gitee 国内镜像源尚未在真实环境实测。
-- GitHub 中文 Release 资产名会被自动存为 `_Mac_.zip` / `_Windows_.zip`，属平台既定行为。
+- Windows 无黑框 `.vbs`、`生成桌面图标.bat` 与 `Edge --app=` 独立窗口已在代码层面与构建器单测中覆盖，最终端到端 Windows 实机启动体验将在打 `v1.0.4` 后由 CI 产出的 `RecordingAssistant-Windows.zip` 在 Windows 上验收。
+- Gitee 国内更新镜像容灾（`WORKBENCH_GITEE_REPO`）暂按计划延后，待需要时配置。
 
 ## 被阻塞 / 待确认
 
-1. 需用户确认 `v1.0.4` 下一批要优先落地的增强项顺序。
-2. Windows 真机实测需在 Windows 环境下完成。
-3. 旧仓库 `recording-analysis-assistant` 是否归档/删除待用户决定。
+1. 等待用户本机实测 `v1.0.4` 改动后确认是否调整细节，并授权合并 `main` 及推送 `v1.0.4`。
 
 ## 决定与原因
 

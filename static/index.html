@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>录音助手 · 智能语音纪要</title>
-<link rel="stylesheet" href="/static/styles.css?v=20261214-4" />
+<link rel="stylesheet" href="/static/styles.css?v=20261214-5" />
 </head>
 <body>
 <div class="app-shell" id="app-shell">
@@ -1053,10 +1053,20 @@
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                 <button type="button" class="cfg-quota-btn" id="btn-open-desktop-data-dir" onclick="openDesktopDataDir()">打开数据目录</button>
                 <button type="button" class="cfg-quota-btn" id="btn-safe-restart" onclick="restartLocalServer()">安全重启</button>
+                <button type="button" class="cfg-quota-btn danger" id="btn-safe-shutdown" onclick="shutdownLocalServer()">安全退出</button>
                 <button type="button" class="cfg-quota-btn primary" id="btn-check-update" onclick="checkDesktopUpdate(true)">检查更新</button>
               </div>
             </div>
             <div style="font-size:12px;color:var(--text-muted);">更新仅替换程序本体，独立数据目录中的会议记录与设置永久保留。</div>
+          </div>
+          <div id="sys-diag-card" class="sys-diag-card">
+            <div class="cfg-label-row" style="margin-bottom:8px;">
+              <label class="cfg-label" style="margin:0;">本机运行状态自检</label>
+              <button type="button" class="cfg-quota-btn" id="btn-run-diag" onclick="runSystemDiagnostics(true)">↻ 立即体检</button>
+            </div>
+            <div id="sys-diag-grid" class="sys-diag-grid">
+              <div style="font-size:12px;color:var(--text-muted);">点击「立即体检」查看音频引擎、端侧识别、云端 AI 与更新通道状态</div>
+            </div>
           </div>
         </div>
       </div>
@@ -1192,7 +1202,7 @@
 
 <div id="ctx-menu" class="ctx-menu hidden" onclick="event.stopPropagation()"></div>
 <div class="toast" id="toast"></div>
-<script src="/static/app.js?v=20261214-4"></script>
+<script src="/static/app.js?v=20261214-5"></script>
 
 <div id="post-record-archetype-card" class="post-rec-arch-card hidden" role="dialog" aria-label="选择 HTML 报告模版">
   <div class="post-rec-arch-head">

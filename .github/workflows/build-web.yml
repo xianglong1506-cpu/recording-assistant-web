@@ -20,7 +20,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
+          - os: macos-latest
             target: mac
           - os: windows-latest
             target: win
@@ -64,6 +64,8 @@ jobs:
             *python.exe*)
               [ -f "$pkg/app_icon.ico" ] || { echo "ERROR: missing app_icon.ico"; exit 1; }
               [ -f "$pkg/创建带图标快捷方式.ps1" ] || { echo "ERROR: missing shortcut script"; exit 1; }
+              [ -f "$pkg/启动录音分析助手.vbs" ] || { echo "ERROR: missing silent vbs launcher"; exit 1; }
+              [ -f "$pkg/生成桌面图标.bat" ] || { echo "ERROR: missing desktop shortcut bat"; exit 1; }
               ;;
             *)
               [ -f "$pkg/录音助手.app/Contents/Resources/AppIcon.icns" ] || { echo "ERROR: missing app icon"; exit 1; }
@@ -108,8 +110,8 @@ jobs:
           win=$(ls *-win.zip 2>/dev/null | head -1)
           [ -n "$mac" ] || { echo "ERROR: mac package not found"; exit 1; }
           [ -n "$win" ] || { echo "ERROR: win package not found"; exit 1; }
-          mv "$mac" "录音助手_Mac_便携包.zip"
-          mv "$win" "录音助手_Windows_便携包.zip"
+          mv "$mac" "RecordingAssistant-Mac.zip"
+          mv "$win" "RecordingAssistant-Windows.zip"
           ls -lh
 
       - name: Create Release and upload assets
@@ -117,15 +119,15 @@ jobs:
         with:
           name: 录音助手 ${{ github.ref_name }}
           body: |
-            ## 录音助手 ${{ github.ref_name }}（网页版便携包）
+            ## 录音助手 ${{ github.ref_name }}（通用网页版便携包）
 
-            解压即用，内置 Python，无需安装。双击启动脚本即可运行。
+            解压即用，内置 Python，无需手动配置环境，启动后优先以沉浸式独立应用窗口打开（像原生 App 一样无浏览器地址栏）。
 
-            - **Mac**：下载 `录音助手_Mac_便携包.zip` → 解压 → 双击 `录音助手.app`（Finder 显示「录音分析助手」，带此前同款深蓝均衡器图标）；备用入口为 `start.command`
-            - **Windows**：下载 `录音助手_Windows_便携包.zip` → 解压 → 双击 `start.bat`；想要桌面带图标入口，可右键 `创建带图标快捷方式.ps1` → 使用 PowerShell 运行，会生成「录音分析助手」快捷方式
+            - **Mac**：下载 `RecordingAssistant-Mac.zip` → 解压 → 双击 `录音助手.app`（带深蓝均衡器图标）；备用入口 `start.command`
+            - **Windows**：下载 `RecordingAssistant-Windows.zip` → 解压 → 双击 `生成桌面图标.bat` 即可在桌面生成带图标快捷方式（以后双击桌面图标零黑框秒开独立窗口）；也可直接双击 `启动录音分析助手.vbs` 或 `start.bat`（排障可用 `start_debug.bat`）
 
-            首次启动请配置 API Key（见包内说明）；录音、文档与 API Key 均存本机，不会上传。
+            首次启动请配置 API Key（见包内说明）；录音、文档与 API Key 均存本机 `data/` 目录，后续网页内热更新绝不覆盖个人数据。
           files: |
-            assets/录音助手_Mac_便携包.zip
-            assets/录音助手_Windows_便携包.zip
+            assets/RecordingAssistant-Mac.zip
+            assets/RecordingAssistant-Windows.zip
           fail_on_unmatched_files: true

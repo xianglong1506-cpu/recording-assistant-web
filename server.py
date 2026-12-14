@@ -3427,6 +3427,30 @@ def api_app_restart(request: Request):
     }
 
 
+@app.post("/api/app/shutdown")
+def api_app_shutdown(force: bool = False):
+    has_job = any(v.get("status") == "processing" for v in _job_status.values())
+    with _mac_rec_lock:
+        proc = _mac_rec_state.get("process")
+        has_mac_rec = bool(_mac_rec_state.get("recording") and proc is not None and proc.poll() is None)
+    if (has_job or has_mac_rec) and not force:
+        raise HTTPException(status_code=409, detail="当前有录音或后台转写任务正在进行，如确需退出请勾选强制退出。")
+
+    is_supervisor = os.environ.get("WORKBENCH_AUTO_RESTART") == "1"
+    exit_code = 43 if is_supervisor else 0
+
+    def _delayed_shutdown():
+        time.sleep(0.5)
+        os._exit(exit_code)
+
+    threading.Thread(target=_delayed_shutdown, daemon=True).start()
+    return {
+        "ok": True,
+        "mode": "supervisor" if is_supervisor else "standalone",
+        "message": "本地后台服务已安全关闭，现在可以放心关闭工作台窗口。",
+    }
+
+
 @app.get("/api/system/capabilities")
 def api_system_capabilities():
     cfg = load_config()
@@ -3439,6 +3463,83 @@ def api_system_capabilities():
         "cloud_asr_provider": asr_cfg["provider"] if asr_cfg else "",
         "local_whisper_models": _list_cached_whisper_models(),
         "ffmpeg_ready": ffmpeg_ok,
+    }
+
+
+@app.get("/api/system/diagnostics")
+def api_system_diagnostics():
+    """Aggregate runtime health, AI/ASR/ffmpeg readiness, update source reachability & storage stats."""
+    cfg = load_config()
+    asr_cfg = _resolve_cloud_asr_config(cfg)
+    ffmpeg_ok = bool(FFMPEG_BIN and (Path(FFMPEG_BIN).is_file() or shutil.which(FFMPEG_BIN)))
+    sys_speech = bool(sys.platform == "darwin" and APPLE_SPEECH_HELPER.is_file())
+    llm_ok = _has_llm_configured(cfg)
+
+    update_reachable = False
+    update_source = ""
+    remote_ver = ""
+    update_err = ""
+    try:
+        import web_updater
+
+        manifest, kind = web_updater._fetch_remote_manifest(timeout=3.0)
+        update_reachable = True
+        update_source = kind
+        remote_ver = str(manifest.get("version") or "").strip()
+    except Exception as exc:
+        update_err = str(exc)[:120]
+
+    meeting_cnt = 0
+    pending_todos = 0
+    if MEETINGS_DIR.exists():
+        for d in MEETINGS_DIR.iterdir():
+            mf = d / "meeting.json"
+            if not mf.is_file():
+                continue
+            meeting_cnt += 1
+            try:
+                m_obj = json.loads(mf.read_text(encoding="utf-8"))
+                for it in (m_obj.get("action_items") or []):
+                    if isinstance(it, dict) and not it.get("done"):
+                        pending_todos += 1
+            except Exception:
+                pass
+
+    startup_log = DATA_DIR / "startup.log"
+    return {
+        "version": _get_running_app_version(),
+        "supervisor_managed": os.environ.get("WORKBENCH_AUTO_RESTART") == "1",
+        "data_dir": str(DATA_DIR),
+        "startup_log": str(startup_log) if startup_log.is_file() else "",
+        "meeting_count": meeting_cnt,
+        "pending_todos": pending_todos,
+        "checks": {
+            "ffmpeg": {
+                "ok": ffmpeg_ok,
+                "label": "音频处理引擎",
+                "detail": "就绪" if ffmpeg_ok else "缺失 ffmpeg，部分格式音频转换不可用",
+            },
+            "system_speech": {
+                "ok": sys_speech,
+                "label": "系统端侧转写",
+                "detail": "已就绪（毫秒级流式）" if sys_speech else "当前环境未启用，将自动使用云端语音识别",
+            },
+            "cloud_llm": {
+                "ok": llm_ok,
+                "label": "AI 纪要与对话模型",
+                "detail": f"{cfg.get('provider') or 'custom'} / {cfg.get('model') or '-'}" if llm_ok else "尚未配置 API Key",
+            },
+            "cloud_asr": {
+                "ok": bool(asr_cfg),
+                "label": "云端语音转写",
+                "detail": f"{asr_cfg['provider']} / {asr_cfg['model']}" if asr_cfg else "尚未配置可用云端语音 Key",
+            },
+            "updater": {
+                "ok": update_reachable,
+                "label": "在线更新通道",
+                "detail": f"可达 ({update_source or 'github'} · 最新 v{remote_ver})" if update_reachable else (f"暂不可达（{update_err}）" if update_err else "离线"),
+            },
+        },
     }
 
 

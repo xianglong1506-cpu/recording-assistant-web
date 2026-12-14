@@ -218,7 +218,34 @@ def _copy_launchers(pkg_root: Path, target: str) -> None:
             # 规范：Windows 启动脚本使用 CRLF 换行 + UTF-8 编码
             content = src.read_text(encoding="utf-8").replace("\r\n", "\n").replace("\n", "\r\n")
             dst.write_text(content, encoding="utf-8", newline="")
-            print("已生成 start.bat（CRLF + UTF-8）")
+            print("已生成 start.bat（无黑框静默优先 · CRLF）")
+
+        # 排障专用：保留控制台窗口，异常时 pause
+        debug_bat = (
+            "@echo off\r\n"
+            "chcp 65001 >nul\r\n"
+            "cd /d \"%~dp0\"\r\n"
+            "set \"PY=%~dp0python\\python.exe\"\r\n"
+            "if not exist \"%PY%\" set \"PY=python\"\r\n"
+            "\"%PY%\" \"%~dp0portable\\start_web.py\"\r\n"
+            "echo.\r\n"
+            "pause\r\n"
+        )
+        (pkg_root / "start_debug.bat").write_text(debug_bat, encoding="utf-8", newline="")
+
+        # 彻底零黑框 VBS 启动器（双击直接调用 pythonw.exe，连闪窗都没有）
+        vbs = (
+            "Set fso = CreateObject(\"Scripting.FileSystemObject\")\r\n"
+            "Set shell = CreateObject(\"WScript.Shell\")\r\n"
+            "root = fso.GetParentFolderName(WScript.ScriptFullName)\r\n"
+            "pyw = root & \"\\python\\pythonw.exe\"\r\n"
+            "If Not fso.FileExists(pyw) Then pyw = \"pythonw.exe\"\r\n"
+            "script = root & \"\\portable\\start_web.py\"\r\n"
+            "shell.CurrentDirectory = root\r\n"
+            "shell.Run \"\"\"\" & pyw & \"\"\" \"\"\" & script & \"\"\"\", 0, False\r\n"
+        )
+        (pkg_root / "启动录音分析助手.vbs").write_text(vbs, encoding="utf-8", newline="")
+        print("已生成 启动录音分析助手.vbs（彻底无黑框）与 start_debug.bat")
     else:
         src = ROOT / "portable" / "start_mac.command"
         dst = pkg_root / "start.command"
@@ -258,18 +285,29 @@ $root = $PSScriptRoot
 $shell = New-Object -ComObject WScript.Shell
 $desktop = [Environment]::GetFolderPath('Desktop')
 $lnk = Join-Path $desktop '录音分析助手.lnk'
+$vbs = Join-Path $root '启动录音分析助手.vbs'
 $sc = $shell.CreateShortcut($lnk)
-$sc.TargetPath = Join-Path $root 'start.bat'
+$sc.TargetPath = Join-Path $env:WINDIR 'System32\\wscript.exe'
+$sc.Arguments = '"' + $vbs + '"'
 $sc.WorkingDirectory = $root
 $sc.IconLocation = (Join-Path $root 'app_icon.ico') + ',0'
-$sc.Description = '录音分析助手'
+$sc.Description = '录音分析助手（沉浸式应用窗口）'
 $sc.Save()
-Write-Host "已在桌面创建快捷方式：$lnk"
+Write-Host "已在桌面创建带图标快捷方式：$lnk"
 """
     (pkg_root / "创建带图标快捷方式.ps1").write_text(
         ps_script, encoding="utf-8-sig"
     )
-    print("已放入 app_icon.ico 与「创建带图标快捷方式.ps1」")
+    shortcut_bat = (
+        "@echo off\r\n"
+        "chcp 65001 >nul\r\n"
+        "powershell -NoProfile -ExecutionPolicy Bypass -File \"%~dp0创建带图标快捷方式.ps1\"\r\n"
+        "echo.\r\n"
+        "echo 已在桌面生成「录音分析助手」图标，以后直接双击桌面图标即可像 App 一样打开！\r\n"
+        "pause\r\n"
+    )
+    (pkg_root / "生成桌面图标.bat").write_text(shortcut_bat, encoding="utf-8", newline="")
+    print("已放入 app_icon.ico、「生成桌面图标.bat」与「创建带图标快捷方式.ps1」")
 
 
 def _make_zip(pkg_root: Path, zip_path: Path) -> Path:

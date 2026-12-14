@@ -37,7 +37,8 @@ RESTART_EXIT_CODE = 42
 
 # 严格白名单：热更新只允许覆盖以下程序文件，绝对不触碰任何个人数据目录或配置文件
 ALLOWED_ROOT_FILES = ("server.py", "web_updater.py", "version.json")
-ALLOWED_DIRS = ("static",)
+ALLOWED_DIRS = ("static", "skills")
+ALLOWED_SUBFILES = ("portable/start_web.py",)
 
 
 def _parse_version(ver: str) -> Tuple[int, ...]:
@@ -142,6 +143,19 @@ def _safe_replace_from_dir(src_root: Path, app_root: Path) -> List[str]:
             shutil.copytree(src_dir, dst_dir)
             updated.append(f"{dname}/")
 
+        for rel_path in ALLOWED_SUBFILES:
+            src_sub = src_root / rel_path
+            if not src_sub.is_file():
+                continue
+            dst_sub = app_root / rel_path
+            dst_sub.parent.mkdir(parents=True, exist_ok=True)
+            if dst_sub.exists():
+                b_sub = backup_dir / rel_path
+                b_sub.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(dst_sub, b_sub)
+            shutil.copy2(src_sub, dst_sub)
+            updated.append(rel_path)
+
         shutil.rmtree(backup_dir, ignore_errors=True)
         return updated
     except Exception:
@@ -157,6 +171,12 @@ def _safe_replace_from_dir(src_root: Path, app_root: Path) -> List[str]:
                 if dst_dir.exists():
                     shutil.rmtree(dst_dir, ignore_errors=True)
                 shutil.copytree(bdir, dst_dir)
+        for rel_path in ALLOWED_SUBFILES:
+            b_sub = backup_dir / rel_path
+            if b_sub.is_file():
+                dst_sub = app_root / rel_path
+                dst_sub.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(b_sub, dst_sub)
         raise
 
 
