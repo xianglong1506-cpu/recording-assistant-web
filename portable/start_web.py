@@ -63,7 +63,7 @@ def main() -> int:
         cmd = [sys.executable, "-m", "uvicorn", "server:app", "--host", HOST, "--port", str(PORT)]
         proc = subprocess.run(cmd, cwd=str(ROOT), env=env)
         if proc.returncode == RESTART_EXIT_CODE:
-            print("检测到新版本已应用，正在自动重启服务...")
+            print("检测到服务重启请求，正在自动重新拉起...")
             time.sleep(1.0)
             continue
         return proc.returncode

@@ -6777,21 +6777,61 @@ async function _tauriInvoke(cmd, args = {}) {
   return await window.__TAURI_INTERNALS__.invoke(cmd, args);
 }
 
+let _currentAppVersion = '1.0.2';
+let _latestUpdateInfo = null;
+
+function _renderSidebarVersion(ver, updateInfo) {
+  if (ver) _currentAppVersion = ver;
+  const sideText = document.getElementById('sidebar-version-text');
+  const cfgText = document.getElementById('desktop-app-version');
+  const sideBtn = document.getElementById('sidebar-version-btn');
+  const pill = document.getElementById('sidebar-update-pill');
+  if (sideText) sideText.textContent = `v${_currentAppVersion}`;
+  if (cfgText) cfgText.textContent = `v${_currentAppVersion}`;
+  const hasUpd = Boolean(updateInfo && updateInfo.has_update);
+  if (pill) {
+    if (hasUpd) {
+      pill.textContent = updateInfo.latest_version ? `新版本 v${updateInfo.latest_version}` : '有新版本';
+      pill.classList.remove('hidden');
+    } else {
+      pill.classList.add('hidden');
+    }
+  }
+  if (sideBtn) {
+    sideBtn.classList.toggle('has-update', hasUpd);
+    sideBtn.title = hasUpd
+      ? `发现新版本 v${updateInfo.latest_version || ''}，点击查看并一键更新`
+      : `当前版本 v${_currentAppVersion}，点击检查更新`;
+  }
+}
+
+function onSidebarVersionClick() {
+  if (_latestUpdateInfo && _latestUpdateInfo.has_update) {
+    const banner = document.getElementById('desktop-update-banner');
+    if (banner) banner.classList.remove('hidden');
+    return;
+  }
+  checkDesktopUpdate(true);
+}
+
 async function _initDesktopTauriBridge() {
   const isDesktop = _isDesktopApp();
   const ctrlBox = document.getElementById('desktop-app-controls');
   if (ctrlBox) ctrlBox.classList.remove('hidden');
   const openDirBtn = document.getElementById('btn-open-desktop-data-dir');
   if (openDirBtn) openDirBtn.classList.toggle('hidden', !isDesktop);
+  const sideRestartBtn = document.getElementById('btn-sidebar-restart');
+  if (sideRestartBtn) sideRestartBtn.classList.toggle('hidden', isDesktop);
+  const cfgRestartBtn = document.getElementById('btn-safe-restart');
+  if (cfgRestartBtn) cfgRestartBtn.classList.toggle('hidden', isDesktop);
   const labelEl = document.getElementById('app-update-section-label');
   if (labelEl) labelEl.textContent = isDesktop ? '客户端版本与数据目录' : '网页版版本与在线更新';
 
   try {
-    const res = await fetch('/api/app/info');
+    const res = await fetch('/api/app/info', { cache: 'no-store' });
     if (res.ok) {
       const info = await res.json();
-      const verEl = document.getElementById('desktop-app-version');
-      if (verEl && info.version) verEl.textContent = `v${info.version}`;
+      if (info.version) _renderSidebarVersion(info.version, _latestUpdateInfo);
     }
   } catch (_) {}
 
@@ -6813,11 +6853,15 @@ async function openDesktopDataDir() {
 
 async function checkDesktopUpdate(manual = false) {
   const btn = document.getElementById('btn-check-update');
+  const sideBtn = document.getElementById('sidebar-version-btn');
   if (manual && btn) { btn.disabled = true; btn.textContent = '检查中...'; }
+  if (manual && sideBtn) { sideBtn.disabled = true; }
   try {
     if (_isDesktopApp()) {
       const res = await _tauriInvoke('check_app_update');
       if (res && res.available) {
+        _latestUpdateInfo = { has_update: true, latest_version: res.version || '', notes: res.notes || '' };
+        _renderSidebarVersion(_currentAppVersion, _latestUpdateInfo);
         const banner = document.getElementById('desktop-update-banner');
         const titleEl = document.getElementById('desktop-update-title');
         const notesEl = document.getElementById('desktop-update-notes');
@@ -6830,7 +6874,9 @@ async function checkDesktopUpdate(manual = false) {
         if (banner) banner.classList.remove('hidden');
         if (manual) closeModal('modal-config');
       } else if (manual) {
-        showToast('当前已是最新版本');
+        _latestUpdateInfo = { has_update: false };
+        _renderSidebarVersion(_currentAppVersion, _latestUpdateInfo);
+        showToast(`当前已是最新版本（v${_currentAppVersion}）`);
       }
       return;
     }
@@ -6842,13 +6888,20 @@ async function checkDesktopUpdate(manual = false) {
       return;
     }
     const data = await resp.json();
-    const verEl = document.getElementById('desktop-app-version');
-    if (verEl && data.current_version) verEl.textContent = `v${data.current_version}`;
+    if (data.current_version) _currentAppVersion = data.current_version;
     if (!data.reachable) {
+      _renderSidebarVersion(_currentAppVersion, _latestUpdateInfo);
       if (manual) showToast('暂未连接到更新源，继续使用本机当前版本即可', 3200);
       return;
     }
     if (data.has_update) {
+      _latestUpdateInfo = {
+        has_update: true,
+        latest_version: data.latest_version || '',
+        notes: data.notes || '',
+        auto_restart: Boolean(data.auto_restart),
+      };
+      _renderSidebarVersion(_currentAppVersion, _latestUpdateInfo);
       const banner = document.getElementById('desktop-update-banner');
       const titleEl = document.getElementById('desktop-update-title');
       const notesEl = document.getElementById('desktop-update-notes');
@@ -6865,33 +6918,74 @@ async function checkDesktopUpdate(manual = false) {
       }
       if (banner) banner.classList.remove('hidden');
       if (manual) closeModal('modal-config');
-    } else if (manual) {
-      showToast(`当前已是最新版本（v${data.current_version || '1.0.0'}）`);
+    } else {
+      _latestUpdateInfo = { has_update: false };
+      _renderSidebarVersion(_currentAppVersion, _latestUpdateInfo);
+      if (manual) showToast(`当前已是最新版本（v${data.current_version || _currentAppVersion}）`);
     }
   } catch (e) {
     if (manual) showToast('检查更新失败：' + e.message, 3500);
   } finally {
     if (manual && btn) { btn.disabled = false; btn.textContent = '检查更新'; }
+    if (manual && sideBtn) { sideBtn.disabled = false; }
   }
 }
 
 function _waitForWebServerAndReload() {
-  let attempts = 0;
-  const timer = setInterval(async () => {
-    attempts += 1;
-    try {
-      const r = await fetch('/api/health', { cache: 'no-store' });
-      if (r.ok) {
-        clearInterval(timer);
-        window.location.reload();
+  setTimeout(() => {
+    let attempts = 0;
+    const timer = setInterval(async () => {
+      attempts += 1;
+      try {
+        const r = await fetch('/api/health', { cache: 'no-store' });
+        if (r.ok) {
+          clearInterval(timer);
+          window.location.reload();
+        }
+      } catch (_) {
+        if (attempts >= 35) {
+          clearInterval(timer);
+          showToast('服务重启耗时较长，请手动刷新页面或重新打开启动脚本', 5000);
+        }
       }
-    } catch (_) {
-      if (attempts >= 30) {
-        clearInterval(timer);
-        showToast('服务重启耗时较长，请手动刷新页面或重新打开启动脚本', 5000);
-      }
+    }, 900);
+  }, 1300);
+}
+
+async function restartLocalServer() {
+  if (_isDesktopApp()) {
+    showToast('桌面客户端请直接关闭后重新打开', 3000);
+    return;
+  }
+  const isRecording = Boolean((typeof recState !== 'undefined' && recState.recording) || (typeof macRecActive !== 'undefined' && macRecActive));
+  const ok = await uiConfirm({
+    title: isRecording ? '当前正在录音，确定重启？' : '安全重启本地服务',
+    message: isRecording
+      ? '检测到正在录音，此时重启会中断本次未保存的录音。建议先结束并保存录音后再重启，是否仍要立即重启？'
+      : '将安全重启本地后台服务，你的会议记录、逐字稿与配置均不会受影响，几秒后页面会自动刷新。',
+    confirmText: isRecording ? '仍要重启' : '立即安全重启',
+    danger: isRecording,
+  });
+  if (!ok) return;
+
+  const sideBtn = document.getElementById('btn-sidebar-restart');
+  const cfgBtn = document.getElementById('btn-safe-restart');
+  if (sideBtn) sideBtn.disabled = true;
+  if (cfgBtn) { cfgBtn.disabled = true; cfgBtn.textContent = '重启中...'; }
+  closeModal('modal-config');
+  showToast('正在安全重启本地服务，页面将在几秒内自动刷新...', 5000);
+  try {
+    const res = await fetch('/api/app/restart', { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      throw new Error(data.detail || '重启请求失败');
     }
-  }, 1000);
+    _waitForWebServerAndReload();
+  } catch (e) {
+    showToast('安全重启失败：' + e.message, 4000);
+    if (sideBtn) sideBtn.disabled = false;
+    if (cfgBtn) { cfgBtn.disabled = false; cfgBtn.textContent = '安全重启'; }
+  }
 }
 
 async function installDesktopUpdate() {

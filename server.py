@@ -3344,13 +3344,86 @@ def api_health():
     }
 
 
+def _get_running_app_version() -> str:
+    vf = BASE_DIR / "version.json"
+    if vf.is_file():
+        try:
+            data = json.loads(vf.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("version"):
+                return str(data["version"]).strip()
+        except Exception:
+            pass
+    return APP_VERSION
+
+
+def _trigger_server_restart(bind_host: str, bind_port: int) -> str:
+    """安全触发服务重启：
+    - 若由 portable/start_web.py 拉起（WORKBENCH_AUTO_RESTART=1），以退出码 42 退出，由启动器 1 秒内拉起新版；
+    - 若独立运行（python server.py / uvicorn），先拉起脱离终端的子进程等待当前进程释放端口后再重启 uvicorn。
+    """
+    if os.environ.get("WORKBENCH_AUTO_RESTART") == "1":
+        def _exit_for_supervisor():
+            time.sleep(0.5)
+            os._exit(42)
+
+        threading.Thread(target=_exit_for_supervisor, daemon=True).start()
+        return "supervisor"
+
+    helper_code = (
+        "import os, subprocess, sys, time; "
+        f"time.sleep(1.2); "
+        f"cmd = [sys.executable, '-m', 'uvicorn', 'server:app', '--host', {bind_host!r}, '--port', {str(bind_port)!r}]; "
+        "kw = {'cwd': os.getcwd(), 'stdin': subprocess.DEVNULL, 'stdout': subprocess.DEVNULL, 'stderr': subprocess.DEVNULL}; "
+        "kw.update({'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS} if sys.platform == 'win32' else {'start_new_session': True}); "
+        "subprocess.Popen(cmd, **kw)"
+    )
+    popen_kw: Dict[str, Any] = {
+        "cwd": str(BASE_DIR),
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+    }
+    if sys.platform == "win32":
+        popen_kw["creationflags"] = (
+            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200)
+            | getattr(subprocess, "DETACHED_PROCESS", 0x8)
+        )
+    else:
+        popen_kw["start_new_session"] = True
+    subprocess.Popen([sys.executable, "-c", helper_code], **popen_kw)
+
+    def _exit_standalone():
+        time.sleep(0.5)
+        os._exit(0)
+
+    threading.Thread(target=_exit_standalone, daemon=True).start()
+    return "standalone"
+
+
 @app.get("/api/app/info")
 def api_app_info():
     return {
         "name": APP_NAME,
-        "version": APP_VERSION,
+        "version": _get_running_app_version(),
         "data_dir": str(DATA_DIR),
         "frozen": bool(getattr(sys, "frozen", False)),
+        "auto_restart": os.environ.get("WORKBENCH_AUTO_RESTART") == "1",
+    }
+
+
+@app.post("/api/app/restart")
+def api_app_restart(request: Request):
+    if getattr(sys, "frozen", False):
+        raise HTTPException(status_code=400, detail="当前为独立客户端模式，请直接关闭并重新打开应用。")
+    req_host = (request.url.hostname or "127.0.0.1").strip()
+    bind_host = req_host if req_host in ("127.0.0.1", "localhost", "0.0.0.0") else "127.0.0.1"
+    bind_port = request.url.port or int(os.environ.get("WORKBENCH_PORT", "8765"))
+    mode = _trigger_server_restart(bind_host, bind_port)
+    return {
+        "ok": True,
+        "mode": mode,
+        "restarting": True,
+        "message": "正在安全重启本地服务，页面将在几秒内自动刷新...",
     }
 
 

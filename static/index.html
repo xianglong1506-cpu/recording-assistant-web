@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>录音助手 · 智能语音纪要</title>
-<link rel="stylesheet" href="/static/styles.css?v=20261214-1" />
+<link rel="stylesheet" href="/static/styles.css?v=20261214-2" />
 </head>
 <body>
 <div class="app-shell" id="app-shell">
@@ -87,6 +87,16 @@
       <div class="api-pill" id="sidebar-api-pill" onclick="toggleModelQuickPopover(event, this)">
         <span class="api-pill-left"><span class="status-dot warn" id="api-status-dot"></span><span id="api-status-text">未配置 API Key</span></span>
         <span class="api-pill-gear" onclick="event.stopPropagation();openConfigModal()">设置 ›</span>
+      </div>
+      <div class="sidebar-version-row" id="sidebar-version-row">
+        <button type="button" class="sidebar-ver-btn" id="sidebar-version-btn" title="点击检查更新" onclick="onSidebarVersionClick()">
+          <span class="sidebar-ver-label" id="sidebar-version-text">v1.0.2</span>
+          <span class="sidebar-update-pill hidden" id="sidebar-update-pill">有新版本</span>
+        </button>
+        <button type="button" class="sidebar-restart-btn" id="btn-sidebar-restart" title="安全重启本地服务" onclick="restartLocalServer()">
+          <svg class="ui-ico xs" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+          <span>重启</span>
+        </button>
       </div>
     </div>
   </aside>
@@ -1039,9 +1049,10 @@
           </div>
           <div id="desktop-app-controls" class="cfg-field hidden" style="margin-top:12px;margin-bottom:0;padding-top:10px;border-top:1px solid var(--border-soft);">
             <div class="cfg-label-row" style="margin-bottom:4px;">
-              <label class="cfg-label"><span id="app-update-section-label">版本与数据目录</span> <span id="desktop-app-version" class="cfg-key-hint">v1.0.0</span></label>
-              <div style="display:flex;align-items:center;gap:6px;">
+              <label class="cfg-label"><span id="app-update-section-label">版本与数据目录</span> <span id="desktop-app-version" class="cfg-key-hint">v1.0.2</span></label>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                 <button type="button" class="cfg-quota-btn" id="btn-open-desktop-data-dir" onclick="openDesktopDataDir()">打开数据目录</button>
+                <button type="button" class="cfg-quota-btn" id="btn-safe-restart" onclick="restartLocalServer()">安全重启</button>
                 <button type="button" class="cfg-quota-btn primary" id="btn-check-update" onclick="checkDesktopUpdate(true)">检查更新</button>
               </div>
             </div>
@@ -1181,7 +1192,7 @@
 
 <div id="ctx-menu" class="ctx-menu hidden" onclick="event.stopPropagation()"></div>
 <div class="toast" id="toast"></div>
-<script src="/static/app.js?v=20261214-1"></script>
+<script src="/static/app.js?v=20261214-2"></script>
 
 <div id="post-record-archetype-card" class="post-rec-arch-card hidden" role="dialog" aria-label="选择 HTML 报告模版">
   <div class="post-rec-arch-head">
