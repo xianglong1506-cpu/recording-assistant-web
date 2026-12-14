@@ -1737,11 +1737,23 @@ def call_llm(
         choices = body.get("choices") or []
         if not choices or not isinstance(choices[0], dict):
             raise RuntimeError("模型返回内容为空，请稍后重试")
-        msg = choices[0].get("message") or {}
-        content = msg.get("content")
+        choice0 = choices[0]
+        finish_reason = str(choice0.get("finish_reason") or "").strip()
+        msg = choice0.get("message") or {}
+        content = str(msg.get("content") or "").strip()
+        reasoning = str(msg.get("reasoning_content") or "").strip()
         if not content:
-            content = msg.get("reasoning_content") or ""
-        cleaned = _strip_think_tags(str(content))
+            if use_json_mode:
+                print(
+                    f"[call_llm] empty content in json_mode (model={model}, finish_reason={finish_reason}, reasoning_len={len(reasoning)})",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                if finish_reason == "length":
+                    raise RuntimeError("模型思考过程耗尽输出长度，未输出正文（正在重试或请切换模型）")
+                raise RuntimeError("模型仅返回思考过程，未输出正式 JSON 正文")
+            content = reasoning
+        cleaned = _strip_think_tags(content)
         if not cleaned:
             raise RuntimeError("模型未返回有效文本内容")
         return cleaned
@@ -2045,7 +2057,19 @@ def _repair_truncated_json(raw_obj: str) -> str:
 
 def _extract_json_block(text: str) -> Dict[str, Any]:
     cleaned = _strip_think_tags(text)
+    # Handle unclosed <think> tag if model forgot </think> before JSON
+    if "<think>" in cleaned and "</think>" not in cleaned:
+        brace_pos = cleaned.find("{")
+        if brace_pos != -1:
+            cleaned = cleaned[brace_pos:]
     candidates: List[str] = []
+
+    # Prefer fenced ```json ... ``` blocks (check last fence first in case of earlier examples)
+    fenced = re.findall(r"```(?:json)?\s*([\s\S]*?)```", cleaned, flags=re.I)
+    for blk in reversed(fenced):
+        b = blk.strip()
+        if b:
+            candidates.append(b)
 
     if cleaned:
         candidates.append(cleaned)
@@ -2199,8 +2223,12 @@ def _normalize_analysis(parsed: Dict[str, Any], meeting: Dict[str, Any]) -> Dict
     }
 
 
-def generate_offline_fallback_analysis(meeting: Dict[str, Any], template_key: str = "efficient") -> Dict[str, Any]:
-    """Generate basic offline structure when no API key is configured yet."""
+def generate_offline_fallback_analysis(
+    meeting: Dict[str, Any],
+    template_key: str = "efficient",
+    reason: str = "",
+) -> Dict[str, Any]:
+    """Generate basic offline structure when no API key is configured or AI analysis fails."""
     segs = meeting.get("segments", [])
     title = meeting.get("title", "未命名会议")
     snippet = " ".join(s["text"] for s in segs[:4])[:140] if segs else "暂无转写内容"
@@ -2214,6 +2242,8 @@ def generate_offline_fallback_analysis(meeting: Dict[str, Any], template_key: st
                     "start": segs[i]["start"],
                 }
             )
+    clean_reason = (reason or "").strip()
+    empty_node_title = "AI 分析未完成，可点击「重新生成」重试" if clean_reason else "待配置 API Key 生成深度思维导图"
     mindmap = {
         "title": title,
         "children": [
@@ -2223,13 +2253,20 @@ def generate_offline_fallback_analysis(meeting: Dict[str, Any], template_key: st
             }
             for ch in chapters[:6]
         ]
-        or [{"title": "待配置 API Key 生成深度思维导图", "children": []}],
+        or [{"title": empty_node_title, "children": []}],
     }
-    md = (
-        f"## 会议概览\n\n{snippet}\n\n"
-        f"> 当前尚未配置 API Key，已先为你完成本地高精度转写与时间戳分段。\n"
-        f"> 点击右上角 **「API 模型配置」** 填写 Key 后，点击 **「AI 重新分析」** 即可一键生成深度结构化纪要与完整思维导图。\n"
-    )
+    if clean_reason:
+        md = (
+            f"## 会议概览\n\n{snippet}\n\n"
+            f"> ⚠️ AI 自动分析未能完成：{clean_reason}\n"
+            f"> 已保留完整逐字稿与基础分段，请点击上方 **「重新生成」** 重试，或在左下角切换其他模型。\n"
+        )
+    else:
+        md = (
+            f"## 会议概览\n\n{snippet}\n\n"
+            f"> 当前尚未配置 API Key，已先为你完成转写与时间戳分段。\n"
+            f"> 点击右上角 **「API 模型配置」** 填写 Key 后，点击 **「重新生成」** 即可一键生成深度结构化纪要与完整思维导图。\n"
+        )
     return {
         "abstract": snippet,
         "chapters": chapters,
@@ -2349,16 +2386,84 @@ def run_ai_analysis(meeting: Dict[str, Any], template_key: str = "efficient", cu
 【{source_label}】
 {transcript_text}
 """
-    raw = call_llm(
-        [
-            {"role": "system", "content": sys_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-        cfg=cfg,
-        max_tokens=4096,
-        json_mode=True,
-    )
-    parsed = _extract_json_block(raw)
+    sys_prompt += "\n7. 字符串值内部如需引号请统一使用中文直角引号「」，严禁出现未转义的英文双引号，确保输出完整合法的 JSON 对象。"
+
+    def _rescue_markdown_as_analysis(md_text: str) -> Optional[Dict[str, Any]]:
+        txt = _strip_think_tags(md_text).strip()
+        if len(txt) < 30:
+            return None
+        # Only rescue if it looks like structured Markdown (not a broken JSON blob)
+        if txt.lstrip().startswith("{") or not re.search(r"(?m)^(?:#{1,3}\s+|[-*]\s+|\d+\.\s+)", txt):
+            return None
+        headings = [m.group(1).strip() for m in re.finditer(r"(?m)^#{1,3}\s+(.+)$", txt)][:8]
+        plain_abs = re.sub(r"[#*`>\-]+", "", txt)
+        plain_abs = re.sub(r"\s+", " ", plain_abs).strip()[:140]
+        return {
+            "suggested_title": current_title if (current_title and not title_is_filename) else "",
+            "category": meeting.get("category") or arch["category_hint"],
+            "tags": [],
+            "abstract": plain_abs,
+            "chapters": [{"title": h, "start": 0} for h in headings[:6]],
+            "summary_markdown": txt,
+            "action_items": [],
+            "mindmap": {
+                "title": current_title or "会议纪要",
+                "children": [{"title": h, "children": []} for h in headings[:5]],
+            },
+        }
+
+    parsed: Optional[Dict[str, Any]] = None
+    last_raw = ""
+    last_err: Optional[Exception] = None
+
+    # Attempt 1: Full v2.0 SKILL prompt with json_mode=True
+    try:
+        last_raw = call_llm(
+            [
+                {"role": "system", "content": sys_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            cfg=cfg,
+            max_tokens=8192,
+            json_mode=True,
+        )
+        parsed = _extract_json_block(last_raw)
+    except Exception as e1:
+        last_err = e1
+        print(f"[run_ai_analysis] attempt 1 failed: {e1}", file=sys.stderr, flush=True)
+
+    # Attempt 2: Streamlined prompt without response_format (more reliable for Flash reasoning models)
+    if parsed is None:
+        retry_sys = (
+            "你是中文企业会议纪要分析专家。只输出一个严格合法的 JSON 对象（用 ```json ... ``` 包裹），不要输出任何额外说明。"
+            "绝对禁止编造原文未提及的金额、日期、人名或步骤；不确定项写入待确认清单；"
+            "action_items 中 owner 和 deadline 禁止留空（未提及填待定）；"
+            "mindmap 深度 <= 4 层、叶节点 <= 60；字符串内统一用中文引号「」，严禁未转义英文双引号。\n"
+            + anchor_rule
+        )
+        try:
+            last_raw = call_llm(
+                [
+                    {"role": "system", "content": retry_sys},
+                    {"role": "user", "content": user_prompt},
+                ],
+                cfg=cfg,
+                temperature=0.1,
+                max_tokens=8192,
+                json_mode=False,
+            )
+            parsed = _extract_json_block(last_raw)
+        except Exception as e2:
+            last_err = e2
+            print(f"[run_ai_analysis] attempt 2 failed: {e2}", file=sys.stderr, flush=True)
+            rescued = _rescue_markdown_as_analysis(last_raw)
+            if rescued is not None:
+                print("[run_ai_analysis] rescued structured Markdown output as analysis", file=sys.stderr, flush=True)
+                parsed = rescued
+
+    if parsed is None:
+        raise last_err or ValueError("模型返回的 JSON 格式解析失败，请点击「重新生成」重试或切换模型")
+
     norm = _normalize_analysis(parsed, meeting)
     norm["archetype"] = arch["key"]
     norm["archetype_reason"] = arch.get("route_reason", "")
@@ -2397,8 +2502,7 @@ def _finalize_meeting_full_suite(
     try:
         analysis = run_ai_analysis(latest_for_ai, template_key=tpl_key) if auto_analyze else generate_offline_fallback_analysis(latest_for_ai, tpl_key)
     except Exception as ai_err:
-        analysis = generate_offline_fallback_analysis(latest_for_ai, tpl_key)
-        analysis["summary_markdown"] += f"\n\n> ⚠️ AI 自动分析提示：{ai_err}"
+        analysis = generate_offline_fallback_analysis(latest_for_ai, tpl_key, reason=str(ai_err))
 
     # Re-load latest meeting.json so edits made by user during transcription (notes/title/category/tags/starred/chat) are preserved
     latest = load_meeting(meeting_id)
