@@ -151,26 +151,50 @@ def main() -> int:
     threading.Thread(target=_wait_and_open_window, daemon=True).start()
     _log(f"正在启动录音分析助手本地服务：{URL}")
 
-    # Windows 下使用 pythonw.exe 无黑框运行时，同时隐藏 uvicorn 子进程控制台窗口
+    # Windows 下使用 pythonw.exe 无黑框运行时，改用同级 python.exe 配合 CREATE_NO_WINDOW 拉起 uvicorn，
+    # 并将 stdin/stdout/stderr 重定向到日志文件（防止 pythonw 下 sys.stdout/stderr 为 None 导致 uvicorn 日志崩溃）
+    uvicorn_py = sys.executable
     popen_kwargs: dict = {"cwd": str(ROOT), "env": env}
+    log_fh = None
     if sys.platform == "win32":
+        py_exe = Path(sys.executable)
+        if py_exe.name.lower() == "pythonw.exe" and (py_exe.parent / "python.exe").is_file():
+            uvicorn_py = str(py_exe.parent / "python.exe")
         create_no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-        if Path(sys.executable).name.lower() == "pythonw.exe" or os.environ.get("WORKBENCH_SILENT") == "1":
+        is_silent = py_exe.name.lower() == "pythonw.exe" or os.environ.get("WORKBENCH_SILENT") == "1"
+        if is_silent:
             popen_kwargs["creationflags"] = create_no_window
+            try:
+                LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+                log_fh = LOG_FILE.open("a", encoding="utf-8", buffering=1)
+                popen_kwargs["stdin"] = subprocess.DEVNULL
+                popen_kwargs["stdout"] = log_fh
+                popen_kwargs["stderr"] = log_fh
+            except Exception:
+                popen_kwargs["stdin"] = subprocess.DEVNULL
+                popen_kwargs["stdout"] = subprocess.DEVNULL
+                popen_kwargs["stderr"] = subprocess.DEVNULL
 
-    while True:
-        cmd = [sys.executable, "-m", "uvicorn", "server:app", "--host", HOST, "--port", str(PORT)]
-        proc = subprocess.run(cmd, **popen_kwargs)
-        if proc.returncode == RESTART_EXIT_CODE:
-            _log("检测到安全重启请求，1 秒后自动重新拉起服务...")
-            time.sleep(1.0)
-            continue
-        if proc.returncode == SHUTDOWN_EXIT_CODE:
-            _log("检测到安全退出请求，已关闭本地服务。")
-            return 0
-        if proc.returncode != 0:
-            _log(f"本地服务异常退出，退出码：{proc.returncode}")
-        return proc.returncode
+    try:
+        while True:
+            cmd = [uvicorn_py, "-m", "uvicorn", "server:app", "--host", HOST, "--port", str(PORT)]
+            proc = subprocess.run(cmd, **popen_kwargs)
+            if proc.returncode == RESTART_EXIT_CODE:
+                _log("检测到安全重启请求，1 秒后自动重新拉起服务...")
+                time.sleep(1.0)
+                continue
+            if proc.returncode == SHUTDOWN_EXIT_CODE:
+                _log("检测到安全退出请求，已关闭本地服务。")
+                return 0
+            if proc.returncode != 0:
+                _log(f"本地服务异常退出，退出码：{proc.returncode}")
+            return proc.returncode
+    finally:
+        if log_fh is not None:
+            try:
+                log_fh.close()
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":

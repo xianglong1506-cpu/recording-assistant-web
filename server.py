@@ -59,7 +59,7 @@ except ImportError:
 # Paths & Environment
 # ---------------------------------------------------------------------------
 APP_NAME = "录音分析助手"
-APP_VERSION = "1.0.4"
+APP_VERSION = "1.0.5"
 BASE_DIR = Path(__file__).resolve().parent
 BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", BASE_DIR)) if getattr(sys, "frozen", False) else BASE_DIR
 STATIC_DIR = BUNDLE_DIR / "static"
@@ -1230,10 +1230,17 @@ def format_ts(seconds: float) -> str:
 # ---------------------------------------------------------------------------
 # Audio Helpers & Offline Speaker Diarization (Acoustic Clustering)
 # ---------------------------------------------------------------------------
+def _win_no_window_kwargs() -> Dict[str, Any]:
+    """Hide child console windows when invoking ffmpeg/ffprobe on Windows."""
+    if sys.platform == "win32":
+        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+    return {}
+
+
 def get_audio_duration(audio_path: Path) -> float:
     try:
         cmd = [FFMPEG_BIN, "-i", str(audio_path)]
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30, **_win_no_window_kwargs())
         m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", proc.stderr)
         if m:
             return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
@@ -1256,7 +1263,7 @@ def convert_to_wav16k(src_path: Path, dst_wav: Path) -> None:
         "wav",
         str(dst_wav),
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600, **_win_no_window_kwargs())
     if proc.returncode != 0:
         raise RuntimeError(f"ffmpeg 转码失败: {proc.stderr[-300:]}")
 
@@ -3133,6 +3140,7 @@ def _detect_silence_midpoints(wav_path: Path) -> List[float]:
             capture_output=True,
             text=True,
             timeout=90,
+            **_win_no_window_kwargs(),
         )
         stderr = proc.stderr or ""
     except Exception:
@@ -3259,6 +3267,7 @@ def transcribe_audio_cloud_asr(
                 text=True,
                 check=True,
                 timeout=60,
+                **_win_no_window_kwargs(),
             )
             chunk_specs.append((idx, st, ed, cp))
 
@@ -3457,6 +3466,7 @@ def _compress_wav_to_m4a_bg(meeting_id: str, wav_audio_path: Path) -> None:
             capture_output=True,
             text=True,
             timeout=180,
+            **_win_no_window_kwargs(),
         )
         if conv.returncode == 0 and m4a_path.exists() and m4a_path.stat().st_size > 500:
             latest = load_meeting(meeting_id)

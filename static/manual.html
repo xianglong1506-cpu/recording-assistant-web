@@ -1257,6 +1257,14 @@ mark.search-hit.current {
             </div>
           </div>
 
+          <h2 id="sec-install-v105" data-outline-sub="双端一键安装与版本更新">双端一键安装与版本更新</h2>
+          <ul>
+            <li><strong>Windows 推荐安装版</strong>：下载 <code>RecordingAssistant-Setup.exe</code> 后双击安装（无需管理员权限），装完自动在桌面与开始菜单生成图标并立即打开独立应用窗口；升级或卸载均保留个人数据。</li>
+            <li><strong>Windows 免安装绿色版</strong>：下载 <code>RecordingAssistant-Windows.zip</code> 后右键选择「全部解压缩」，双击根目录带图标的 <span class="ui-chip">录音分析助手.exe</span> 即可运行（首次会自动在桌面生成快捷方式）。<em>若弹出「Windows 已保护你的电脑」，点击「更多信息 → 仍要运行」即可。</em></li>
+            <li><strong>Mac 一键使用</strong>：下载 <code>RecordingAssistant-Mac.zip</code> 解压后仅有一个自包含 <span class="ui-chip">录音助手.app</span>，直接拖入「应用程序」即可（首次运行如遇拦截，右键 → 打开）。个人数据自动保存在 <code>~/Library/Application Support/录音分析助手/data</code>。</li>
+            <li><strong>左上角版本更新</strong>：左上角「录音助手」旁展示当前版本号（如 <span class="ui-chip">v1.0.5</span>）；有新版时胶囊会亮起红点提示，点击即可一键热更新并保留全部本地记录。</li>
+          </ul>
+
           <h2 id="sec-layout" data-outline-sub="三栏工作台布局导览">三栏工作台布局导览</h2>
           <ul>
             <li><strong>左侧导航栏</strong>：顶部提供 <span class="ui-chip">开启实时记录</span>、<span class="ui-chip">导入</span> 与 <span class="ui-chip">声纹</span> 快捷入口；中部按类型（全部文件、收藏纪要、现场录音、HTML 报告、文档资料、待办中心）及自定义分组（会议与调研 / 知识与底稿 / 常用文件库）分类管理；左下角显示当前启用的大模型状态，点击可一键切换模型。</li>
@@ -1357,12 +1365,13 @@ mark.search-hit.current {
             </div>
           </div>
 
-          <h2 id="sec-multi-model" data-outline-sub="多模型管理与快捷切换">多模型管理与快捷切换</h2>
-          <p>工作台支持同时配置智谱、DeepSeek、Kimi、通义千问、OpenAI 及本地 Ollama 等多个模型：</p>
+          <h2 id="sec-multi-model" data-outline-sub="多模型管理与双模型自动提速">多模型管理、双模型提速与三页签设置</h2>
+          <p>工作台支持同时配置智谱、DeepSeek、Kimi、通义千问、OpenAI 及本地 Ollama 等多个模型，并在设置弹窗中拆分为「<strong>模型与额度</strong>」「<strong>提速与词库</strong>」「<strong>备份与系统</strong>」三个直达页签：</p>
           <ul>
-            <li><strong>一键切换模型</strong>：点击左下角模型胶囊或协作区输入框底部的模型按钮，无需打开设置弹窗即可秒切模型（例如日常用 <code>GLM-5.3-Flash</code>，复杂报告切换深度推理模型）。</li>
-            <li><strong>同供应商 Key 复用</strong>：同一供应商只需填写一次 API Key，切换该供应商下的其他模型时会自动复用，并支持点击 <span class="ui-chip">↻ 获取可用模型</span> 拉取账号最新模型列表。</li>
-            <li><strong>本地用量统计</strong>：在配置窗口的「额度与用量」卡片中，可实时查看各模型今日及累计调用次数与 Token 消耗。</li>
+            <li><strong>零门槛双模型自动分工</strong>：只需填写 1 把 API Key，系统自动完成「主模型 + 极速辅助模型」配对（例如智谱主用 <code>GLM-5.3-Flash</code> 时，摘要/待办/导图 JSON 提取、ASR 术语校对与日常问答自动走 <code>glm-4-flash</code>，且任一模型限流或超时自动双向兜底），整场生成从数分钟压缩到约 30–60 秒；也可在「提速与词库」页签手动改绑快速辅助模型。</li>
+            <li><strong>「标准 / 深度」两档思考切换</strong>：纪要工具栏新增 <span class="ui-chip">标准 / 深度</span> 开关（默认「标准」，对推理模型关闭长思考以实现 20–40 秒快出纪要；遇到复杂长调研需要深挖逻辑时，可切到「深度」再重跑）。</li>
+            <li><strong>一键切换与用量统计</strong>：点击左下角模型胶囊或协作区底部模型按钮即可秒切模型；「模型与额度」页签可实时查看各模型今日及累计调用次数与 Token 消耗。</li>
+            <li><strong>专业词库、备份与安全重启</strong>：「提速与词库」支持自定义财务/行业专业词库与转写后智能校对开关；「备份与系统」提供全库 ZIP 备份、本机运行状态一键自检、安全重启服务与安全退出。</li>
           </ul>
         </section>
 
@@ -1428,10 +1437,10 @@ mark.search-hit.current {
 
           <h2 id="sec-4-deliverables" data-outline-sub="详情页五大标签页一览">详情页五大标签页一览</h2>
           <ul>
-            <li><strong>AI 纪要</strong>：支持点击 <span class="ui-chip">＋</span> 叠加多种纪要视角（高效纪要、调研访谈、项目推进、高层汇报摘要）且互不覆盖；正文中所有 <code>[MM:SS]</code> 时间戳均可点击，瞬间跳转音频原声并弹出原话对照条。</li>
-            <li><strong>HTML 报告</strong>：零外链纯离线单页网页，支持 <span class="ui-chip">↗ 新窗口全屏</span> 演示，也可点击 <span class="ui-chip">📎 追加挂载</span> 把外部已有的 HTML 报告、ZIP 包或 PDF/PPT 附件统一归档到同一条记录中。</li>
+            <li><strong>AI 纪要（支持单项重生成）</strong>：录音或导入完成后会自动一次性生成全套成果；后续如对纪要不满意，可点击 <span class="ui-chip">↻ 重生成纪要</span>（仅更新纪要，不覆盖已调整的导图和 HTML），或点击 <span class="ui-chip">⚡ 全套重跑</span> 整体刷新。支持 <span class="ui-chip">＋</span> 叠加多种纪要视角，正文中 <code>[MM:SS]</code> 时间戳均可点击直跳音频原声。</li>
+            <li><strong>HTML 报告</strong>：零外链纯离线单页网页，支持 <span class="ui-chip">↗ 新窗口全屏</span> 演示，也可点击 <span class="ui-chip">追加挂载</span> 把外部 HTML 报告、ZIP 包或 PDF/PPT 附件统一归档到同一条记录中。</li>
             <li><strong>逐字稿</strong>：清晰标注每位说话人与时间点；点击说话人姓名可<strong>全局批量改名</strong>，点击单段右侧按钮可<strong>换说话人</strong>或<strong>双击原地修改错别字</strong>；看纪要时可点击右上角 <span class="ui-chip">对照逐字稿</span> 同屏双栏核对。</li>
-            <li><strong>思维导图</strong>：支持 <span class="ui-chip">↔ 双向导图</span> 与 <span class="ui-chip">→ 逻辑树图</span> 一键切换、节点折叠/展开、滚轮缩放与一键导出 SVG / XMind 文件。</li>
+            <li><strong>思维导图（支持独立重生成）</strong>：支持 <span class="ui-chip">↔ 双向导图</span> 与 <span class="ui-chip">→ 逻辑树图</span> 一键切换、节点折叠/展开、一键导出 SVG / XMind；如导图不够理想，可直接点右上角 <span class="ui-chip">↻ 重生成导图</span> 在 5–15 秒内单独刷新导图。</li>
             <li><strong>笔记随记</strong>：实时自动保存，同样支持粘贴截图与 AI 识图。</li>
           </ul>
 
@@ -1610,6 +1619,13 @@ mark.search-hit.current {
               <summary><span class="toggle-arrow">▶</span>系统麦克风录音时没有出字或没有收音电平？</summary>
               <div class="toggle-body">
                 <p>请先确认：1) 在录音页「麦克风设备」下拉框中选择正确的输入麦克风（若插了耳机或外接麦，可点 <span class="ui-chip">↻ 刷新设备</span>）；2) 检查电脑系统设置 → 隐私与安全性中，已允许麦克风与语音识别权限。</p>
+              </div>
+            </details>
+
+            <details class="feishu-toggle">
+              <summary><span class="toggle-arrow">▶</span>使用 GLM-5.3-Flash 等推理模型感觉太慢，或者某一项不满意怎么办？</summary>
+              <div class="toggle-body">
+                <p>v1.0.5 已默认开启「<strong>双模型自动分工</strong>」与「<strong>标准极速模式</strong>」：主纪要关闭冗长内部思考、结构化提取自动走 <code>glm-4-flash</code>，整场耗时大幅缩短；如仍想深度思考，可在纪要栏把「标准」切到「深度」。此外，哪一项不满意可单独点 <span class="ui-chip">↻ 重生成纪要</span>、<span class="ui-chip">↻ 重生成导图</span> 或 <span class="ui-chip">↻ 重新生成 HTML</span>，无需全套重跑。</p>
               </div>
             </details>
 

@@ -7228,7 +7228,7 @@ async function installDesktopUpdate() {
 
 function showUserGuide(sectionId) {
   const hash = sectionId ? `#${encodeURIComponent(sectionId)}` : '';
-  const url = `/static/manual.html?v=20261212-2${hash}`;
+  const url = `/static/manual.html?v=20261215-1${hash}`;
   // 注意：window.open(..., '_blank', 'noopener') 按浏览器规范必然返回 null，
   // 不可用 if (!win) 回退到 window.location.href，否则会覆盖当前工作台页面。
   const a = document.createElement('a');
