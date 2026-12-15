@@ -45,42 +45,93 @@ jobs:
           cd dist_portable
           ls -lh *.zip
           pkg=$(ls -d recording-assistant-web-*/ | head -1)
-          if [ -f "$pkg/python/python.exe" ]; then
-            PY="$pkg/python/python.exe"
-          elif [ -f "$pkg/python/bin/python3" ]; then
-            PY="$pkg/python/bin/python3"
+          pkg="${pkg%/}"
+          echo "Checking package dir: $pkg"
+          ls -la "$pkg"
+          if [ "${{ matrix.target }}" = "win" ]; then
+            APP="$pkg/app"
+            PY="$APP/python/python.exe"
+            [ -f "$pkg/录音分析助手.exe" ] || { echo "ERROR: missing 录音分析助手.exe"; exit 1; }
+            [ -f "$pkg/使用说明.txt" ] || { echo "ERROR: missing 使用说明.txt"; exit 1; }
+            [ -d "$APP" ] || { echo "ERROR: missing app/"; exit 1; }
+            top_count=$(find "$pkg" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')
+            [ "$top_count" -eq 3 ] || { echo "ERROR: expected exactly 3 top-level items on Windows, got $top_count"; exit 1; }
+            [ -f "$APP/python/pythonw.exe" ] || { echo "ERROR: missing pythonw.exe"; exit 1; }
+            [ -f "$APP/start_debug.bat" ] || { echo "ERROR: missing app/start_debug.bat"; exit 1; }
           else
-            echo "ERROR: bundled python not found"; exit 1
+            APP="$pkg/录音助手.app/Contents/Resources/app"
+            PY="$APP/python/bin/python3"
+            [ -d "$pkg/录音助手.app" ] || { echo "ERROR: missing 录音助手.app"; exit 1; }
+            [ -f "$pkg/录音助手.app/Contents/Resources/AppIcon.icns" ] || { echo "ERROR: missing AppIcon.icns"; exit 1; }
+            [ -x "$pkg/录音助手.app/Contents/MacOS/launcher" ] || { echo "ERROR: missing executable launcher"; exit 1; }
+            top_count=$(find "$pkg" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')
+            [ "$top_count" -eq 1 ] || { echo "ERROR: expected only 录音助手.app at top level on Mac, got $top_count"; exit 1; }
           fi
+          [ -f "$PY" ] || { echo "ERROR: bundled python not found at $PY"; exit 1; }
           echo "bundled python: $PY"
           "$PY" --version
           "$PY" -c "import fastapi, uvicorn, numpy, docx, pypdf, openpyxl, pptx; print('deps import OK')"
           "$PY" -c "import imageio_ffmpeg, os; p=imageio_ffmpeg.get_ffmpeg_exe(); assert os.path.isfile(p), p; print('ffmpeg OK:', p)"
           for f in server.py web_updater.py version.json; do
-            [ -f "$pkg/$f" ] || { echo "ERROR: missing $f"; exit 1; }
+            [ -f "$APP/$f" ] || { echo "ERROR: missing $APP/$f"; exit 1; }
           done
-          [ -d "$pkg/static" ] || { echo "ERROR: missing static/"; exit 1; }
-          case "$PY" in
-            *python.exe*)
-              [ -f "$pkg/app_icon.ico" ] || { echo "ERROR: missing app_icon.ico"; exit 1; }
-              [ -f "$pkg/创建带图标快捷方式.ps1" ] || { echo "ERROR: missing shortcut script"; exit 1; }
-              [ -f "$pkg/启动录音分析助手.vbs" ] || { echo "ERROR: missing silent vbs launcher"; exit 1; }
-              [ -f "$pkg/生成桌面图标.bat" ] || { echo "ERROR: missing desktop shortcut bat"; exit 1; }
-              ;;
-            *)
-              [ -f "$pkg/录音助手.app/Contents/Resources/AppIcon.icns" ] || { echo "ERROR: missing app icon"; exit 1; }
-              ;;
-          esac
+          [ -d "$APP/static" ] || { echo "ERROR: missing $APP/static/"; exit 1; }
+          [ -d "$APP/skills" ] || { echo "ERROR: missing $APP/skills/"; exit 1; }
           echo "package content OK"
 
-      - name: Upload artifact
+      - name: Build Windows Setup installer (Inno Setup)
+        if: matrix.target == 'win'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+            if ($cmd) { $iscc = $cmd.Source }
+          }
+          if (-not (Test-Path $iscc)) {
+            Write-Host "Installing Inno Setup 6 via choco..."
+            choco install innosetup -y --no-progress
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          if (-not (Test-Path $iscc)) {
+            throw "ISCC.exe not found"
+          }
+          $ver = (Get-Content version.json -Raw | ConvertFrom-Json).version
+          $pkgDir = (Get-ChildItem dist_portable -Directory -Filter "recording-assistant-web-*-win" | Select-Object -First 1).FullName
+          $outDir = (Resolve-Path dist_portable).Path
+          $innoDir = Split-Path $iscc -Parent
+          $chsIsl = Join-Path $innoDir "Languages\ChineseSimplified.isl"
+          $argsList = @("/DAppVersion=$ver", "/DPkgDir=$pkgDir", "/DOutDir=$outDir")
+          if (Test-Path $chsIsl) {
+            Write-Host "Using ChineseSimplified.isl"
+            $argsList += "/DUseChinese=1"
+          } else {
+            Write-Host "ChineseSimplified.isl not found, falling back to default language"
+          }
+          $argsList += "portable\installer\recording_assistant.iss"
+          & $iscc @argsList
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+          $setupExe = Join-Path $outDir "RecordingAssistant-Setup.exe"
+          if (-not (Test-Path $setupExe)) { throw "RecordingAssistant-Setup.exe was not generated" }
+          Get-Item $setupExe | Format-Table Name, Length
+
+      - name: Upload portable zip artifact
         uses: actions/upload-artifact@v4
         with:
           name: recording-assistant-web-${{ matrix.target }}
           path: dist_portable/*.zip
           if-no-files-found: error
 
-  # 打 v* 标签时，把双端便携包上传为该标签的 Release 公开资产，
+      - name: Upload Windows Setup artifact
+        if: matrix.target == 'win'
+        uses: actions/upload-artifact@v4
+        with:
+          name: recording-assistant-setup-win
+          path: dist_portable/RecordingAssistant-Setup.exe
+          if-no-files-found: error
+
+  # 打 v* 标签时，把双端安装包上传为该标签的 Release 公开资产，
   # 同事可从 Releases 页面直接下载（无需登录、无 90 天过期限制）。
   release:
     name: publish-release
@@ -96,10 +147,16 @@ jobs:
           name: recording-assistant-web-mac
           path: assets
 
-      - name: Download win package
+      - name: Download win portable package
         uses: actions/download-artifact@v4
         with:
           name: recording-assistant-web-win
+          path: assets
+
+      - name: Download win setup installer
+        uses: actions/download-artifact@v4
+        with:
+          name: recording-assistant-setup-win
           path: assets
 
       - name: Rename assets for download
@@ -110,6 +167,7 @@ jobs:
           win=$(ls *-win.zip 2>/dev/null | head -1)
           [ -n "$mac" ] || { echo "ERROR: mac package not found"; exit 1; }
           [ -n "$win" ] || { echo "ERROR: win package not found"; exit 1; }
+          [ -f "RecordingAssistant-Setup.exe" ] || { echo "ERROR: RecordingAssistant-Setup.exe not found"; exit 1; }
           mv "$mac" "RecordingAssistant-Mac.zip"
           mv "$win" "RecordingAssistant-Windows.zip"
           ls -lh
@@ -119,15 +177,21 @@ jobs:
         with:
           name: 录音助手 ${{ github.ref_name }}
           body: |
-            ## 录音助手 ${{ github.ref_name }}（通用网页版便携包）
+            ## 录音助手 ${{ github.ref_name }}（Mac & Windows 通用）
 
-            解压即用，内置 Python，无需手动配置环境，启动后优先以沉浸式独立应用窗口打开（像原生 App 一样无浏览器地址栏）。
+            内置运行环境，无需配置 Python，双击即开独立应用窗口。
 
-            - **Mac**：下载 `RecordingAssistant-Mac.zip` → 解压 → 双击 `录音助手.app`（带深蓝均衡器图标）；备用入口 `start.command`
-            - **Windows**：下载 `RecordingAssistant-Windows.zip` → 解压 → 双击 `生成桌面图标.bat` 即可在桌面生成带图标快捷方式（以后双击桌面图标零黑框秒开独立窗口）；也可直接双击 `启动录音分析助手.vbs` 或 `start.bat`（排障可用 `start_debug.bat`）
+            ### Windows
+            - **推荐安装版**：下载 `RecordingAssistant-Setup.exe` → 双击安装（无需管理员）→ 自动建立桌面与开始菜单图标并立即打开
+            - **免安装绿色版**：下载 `RecordingAssistant-Windows.zip` → 右键「全部解压缩」→ 双击 `录音分析助手.exe`
+            - *首次运行若 Windows 提示「已保护你的电脑」，点「更多信息 → 仍要运行」即可。*
 
-            首次启动请配置 API Key（见包内说明）；录音、文档与 API Key 均存本机 `data/` 目录，后续网页内热更新绝不覆盖个人数据。
+            ### Mac
+            - 下载 `RecordingAssistant-Mac.zip` → 双击解压 → 将 `录音助手.app` 拖进「应用程序」→ 首次「右键 → 打开」
+
+            > 录音、纪要与 API Key 均仅保存在本机，升级或卸载绝不删除个人数据。
           files: |
-            assets/RecordingAssistant-Mac.zip
+            assets/RecordingAssistant-Setup.exe
             assets/RecordingAssistant-Windows.zip
+            assets/RecordingAssistant-Mac.zip
           fail_on_unmatched_files: true

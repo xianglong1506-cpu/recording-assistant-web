@@ -44,6 +44,8 @@ ROOT = Path(__file__).resolve().parent.parent
 OUT_DIR = ROOT / "dist_portable"
 ASSETS_DIR = ROOT / "portable" / "assets"
 MAC_APP_NAME = "录音助手"
+WIN_LAUNCHER_SRC = ROOT / "portable" / "win_launcher" / "Launcher.cs"
+WIN_LAUNCHER_NAME = "录音分析助手.exe"
 
 # 仅打包这些程序文件/目录（白名单，绝不触碰个人数据）
 APP_FILES = (
@@ -209,18 +211,10 @@ def _compile_speech_helper(pkg_root: Path, target: str) -> Optional[Path]:
         return None
 
 
-def _copy_launchers(pkg_root: Path, target: str) -> None:
-    """把双击启动脚本放到包根目录，便于同事一键双击启动。"""
+def _copy_launchers(app_root: Path, target: str) -> None:
+    """将备用排障脚本放入内部 app 目录，保持外层根目录极简。"""
     if target == "win":
-        src = ROOT / "portable" / "start_windows.bat"
-        dst = pkg_root / "start.bat"
-        if src.is_file():
-            # 规范：Windows 启动脚本使用 CRLF 换行 + UTF-8 编码
-            content = src.read_text(encoding="utf-8").replace("\r\n", "\n").replace("\n", "\r\n")
-            dst.write_text(content, encoding="utf-8", newline="")
-            print("已生成 start.bat（无黑框静默优先 · CRLF）")
-
-        # 排障专用：保留控制台窗口，异常时 pause
+        # 排障专用：保留控制台窗口，异常时 pause（放在 app/ 内部，不干扰根目录）
         debug_bat = (
             "@echo off\r\n"
             "chcp 65001 >nul\r\n"
@@ -231,93 +225,112 @@ def _copy_launchers(pkg_root: Path, target: str) -> None:
             "echo.\r\n"
             "pause\r\n"
         )
-        (pkg_root / "start_debug.bat").write_text(debug_bat, encoding="utf-8", newline="")
-
-        # 彻底零黑框 VBS 启动器（双击直接调用 pythonw.exe，连闪窗都没有）
-        vbs = (
-            "Set fso = CreateObject(\"Scripting.FileSystemObject\")\r\n"
-            "Set shell = CreateObject(\"WScript.Shell\")\r\n"
-            "root = fso.GetParentFolderName(WScript.ScriptFullName)\r\n"
-            "pyw = root & \"\\python\\pythonw.exe\"\r\n"
-            "If Not fso.FileExists(pyw) Then pyw = \"pythonw.exe\"\r\n"
-            "script = root & \"\\portable\\start_web.py\"\r\n"
-            "shell.CurrentDirectory = root\r\n"
-            "shell.Run \"\"\"\" & pyw & \"\"\" \"\"\" & script & \"\"\"\", 0, False\r\n"
-        )
-        (pkg_root / "启动录音分析助手.vbs").write_text(vbs, encoding="utf-8", newline="")
-        print("已生成 启动录音分析助手.vbs（彻底无黑框）与 start_debug.bat")
+        (app_root / "start_debug.bat").write_text(debug_bat, encoding="utf-8", newline="")
+        print("已生成内部排障脚本 app/start_debug.bat")
     else:
         src = ROOT / "portable" / "start_mac.command"
-        dst = pkg_root / "start.command"
+        dst = app_root / "start.command"
         if src.is_file():
             shutil.copy2(src, dst)
             os.chmod(dst, 0o755)
-            print("已生成 start.command（可执行）")
+            print("已生成内部排障脚本 Resources/app/start.command")
 
 
-def _add_icon_launcher(pkg_root: Path, target: str, version: str) -> None:
-    """把此前款式的 App 图标放进双端包，并生成易辨认的启动入口。"""
-    if target == "mac":
-        app = pkg_root / f"{MAC_APP_NAME}.app"
-        if app.exists():
-            shutil.rmtree(app)
-        macos = app / "Contents" / "MacOS"
-        resources = app / "Contents" / "Resources"
-        macos.mkdir(parents=True, exist_ok=True)
-        resources.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(ASSETS_DIR / "AppIcon.icns", resources / "AppIcon.icns")
-        (app / "Contents" / "Info.plist").write_text(
-            _info_plist(version), encoding="utf-8"
-        )
-        launcher = macos / "launcher"
-        launcher.write_text(_launcher_script(), encoding="utf-8")
-        launcher.chmod(0o755)
-        print(f"已生成 {MAC_APP_NAME}.app（Finder 显示「录音分析助手」）")
-        return
+def _find_csc() -> str:
+    """查找 Windows 系统自带的 .NET Framework C# 编译器 csc.exe。"""
+    windir = Path(os.environ.get("WINDIR", r"C:\Windows"))
+    candidates = [
+        windir / "Microsoft.NET" / "Framework64" / "v4.0.30319" / "csc.exe",
+        windir / "Microsoft.NET" / "Framework" / "v4.0.30319" / "csc.exe",
+    ]
+    for p in candidates:
+        if p.is_file():
+            return str(p)
+    found = shutil.which("csc") or shutil.which("csc.exe")
+    if found:
+        return found
+    raise SystemExit("未找到 Windows .NET 编译器 csc.exe，无法编译原生启动器。")
 
-    # Windows：.app 不可用，随包附带同款 ico，并提供一键创建带图标快捷方式的脚本
-    for name in ("app_icon.ico", "app_icon.png"):
-        src = ASSETS_DIR / name
-        if src.is_file():
-            shutil.copy2(src, pkg_root / name)
-    ps_script = """$ErrorActionPreference = 'Stop'
-$root = $PSScriptRoot
-$shell = New-Object -ComObject WScript.Shell
-$desktop = [Environment]::GetFolderPath('Desktop')
-$lnk = Join-Path $desktop '录音分析助手.lnk'
-$vbs = Join-Path $root '启动录音分析助手.vbs'
-$sc = $shell.CreateShortcut($lnk)
-$sc.TargetPath = Join-Path $env:WINDIR 'System32\\wscript.exe'
-$sc.Arguments = '"' + $vbs + '"'
-$sc.WorkingDirectory = $root
-$sc.IconLocation = (Join-Path $root 'app_icon.ico') + ',0'
-$sc.Description = '录音分析助手（沉浸式应用窗口）'
-$sc.Save()
-Write-Host "已在桌面创建带图标快捷方式：$lnk"
-"""
-    (pkg_root / "创建带图标快捷方式.ps1").write_text(
-        ps_script, encoding="utf-8-sig"
+
+def _build_win_launcher(pkg_root: Path) -> Path:
+    """编译带图标、无黑框的 Windows 原生启动器 录音分析助手.exe。"""
+    if not WIN_LAUNCHER_SRC.is_file():
+        raise SystemExit(f"缺少 Windows 启动器源码：{WIN_LAUNCHER_SRC}")
+    ico = ASSETS_DIR / "app_icon.ico"
+    if not ico.is_file():
+        raise SystemExit(f"缺少 Windows 应用图标：{ico}")
+    out_exe = pkg_root / WIN_LAUNCHER_NAME
+    csc = _find_csc()
+    print(f"编译 Windows 原生启动器：{WIN_LAUNCHER_NAME}")
+    _run([
+        csc,
+        "/nologo",
+        "/target:winexe",
+        "/optimize+",
+        "/codepage:65001",
+        f"/win32icon:{ico}",
+        "/r:System.Windows.Forms.dll",
+        f"/out:{out_exe}",
+        str(WIN_LAUNCHER_SRC),
+    ])
+    return out_exe
+
+
+def _write_win_readme(pkg_root: Path, version: str) -> None:
+    readme = (
+        f"录音分析助手 v{version}（Windows 免安装版）\r\n"
+        "========================================\r\n\r\n"
+        "1. 快速开始\r\n"
+        "   - 请先右键压缩包选择「全部解压缩」，不要在压缩包预览窗口里直接双击。\r\n"
+        "   - 解压后直接双击「录音分析助手.exe」即可打开独立应用窗口。\r\n"
+        "   - 首次打开会自动在桌面生成「录音分析助手」快捷方式，以后直接点桌面图标即可。\r\n\r\n"
+        "2. 首次运行若弹出「Windows 已保护你的电脑」\r\n"
+        "   - 这是未购买商业代码签名证书的正常提示。\r\n"
+        "   - 点击弹窗里的「更多信息」→「仍要运行」即可正常使用。\r\n\r\n"
+        "3. 数据与排障\r\n"
+        "   - 您的录音、纪要与 API Key 均只保存在本机 app\\data\\ 目录中，不会上传到第三方。\r\n"
+        "   - 升级或替换版本时，将旧版 data 目录复制覆盖到 app\\data\\ 即可无缝保留全部记录。\r\n"
+        "   - 若双击后无反应，可查看 app\\data\\startup.log，或双击 app\\start_debug.bat 查看报错信息。\r\n"
     )
-    shortcut_bat = (
-        "@echo off\r\n"
-        "chcp 65001 >nul\r\n"
-        "powershell -NoProfile -ExecutionPolicy Bypass -File \"%~dp0创建带图标快捷方式.ps1\"\r\n"
-        "echo.\r\n"
-        "echo 已在桌面生成「录音分析助手」图标，以后直接双击桌面图标即可像 App 一样打开！\r\n"
-        "pause\r\n"
+    (pkg_root / "使用说明.txt").write_text(readme, encoding="utf-8-sig", newline="")
+
+
+def _prepare_mac_app_bundle(pkg_root: Path, version: str) -> Path:
+    """在 pkg_root 下创建自包含 录音助手.app 骨架，返回内部 Resources/app 路径。"""
+    app = pkg_root / f"{MAC_APP_NAME}.app"
+    if app.exists():
+        shutil.rmtree(app)
+    macos = app / "Contents" / "MacOS"
+    resources = app / "Contents" / "Resources"
+    app_root = resources / "app"
+    macos.mkdir(parents=True, exist_ok=True)
+    app_root.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(ASSETS_DIR / "AppIcon.icns", resources / "AppIcon.icns")
+    (app / "Contents" / "Info.plist").write_text(
+        _info_plist(version), encoding="utf-8"
     )
-    (pkg_root / "生成桌面图标.bat").write_text(shortcut_bat, encoding="utf-8", newline="")
-    print("已放入 app_icon.ico、「生成桌面图标.bat」与「创建带图标快捷方式.ps1」")
+    launcher = macos / "launcher"
+    launcher.write_text(_launcher_script(), encoding="utf-8")
+    launcher.chmod(0o755)
+    print(f"已创建自包含应用骨架 {MAC_APP_NAME}.app（Finder 显示「录音分析助手」）")
+    return app_root
 
 
-def _make_zip(pkg_root: Path, zip_path: Path) -> Path:
+def _make_zip(pkg_root: Path, zip_path: Path, target: str) -> Path:
     print(f"打包：{zip_path.name}")
     if zip_path.exists():
         zip_path.unlink()
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
         for f in sorted(pkg_root.rglob("*")):
             if f.is_file():
-                zf.write(f, arcname=str(f.relative_to(pkg_root.parent)))
+                rel = f.relative_to(pkg_root)
+                if target == "mac":
+                    # Mac zip 解压后直接呈现 录音助手.app，无多余外层目录
+                    arcname = str(rel)
+                else:
+                    # Windows zip 保留一层清晰的中文目录，避免“解压到当前文件夹”散落
+                    arcname = str(Path("录音分析助手") / rel)
+                zf.write(f, arcname=arcname)
     return zip_path
 
 
@@ -331,7 +344,13 @@ def build(target: Optional[str] = None, python_dir: Optional[str] = None, no_zip
     pkg_root.mkdir(parents=True, exist_ok=True)
     print(f"==> 开始组装 {pkg_name}")
 
-    # 1. 内置便携 Python
+    if target == "mac":
+        app_root = _prepare_mac_app_bundle(pkg_root, version)
+    else:
+        app_root = pkg_root / "app"
+        app_root.mkdir(parents=True, exist_ok=True)
+
+    # 1. 内置便携 Python（放进内部 app 目录）
     if python_dir:
         src_python = _standalone_root(Path(python_dir))
         if not src_python.is_dir():
@@ -339,26 +358,28 @@ def build(target: Optional[str] = None, python_dir: Optional[str] = None, no_zip
     else:
         uv = _find_uv()
         src_python = _ensure_standalone_python(uv)
-    pkg_python = pkg_root / "python"
+    pkg_python = app_root / "python"
     _copy_standalone_python(src_python, pkg_python)
     _install_deps(_python_bin(pkg_python, target))
 
     # 2. 白名单拷贝程序代码
-    count = _copy_app(pkg_root)
+    count = _copy_app(app_root)
     print(f"已拷贝程序文件 {count} 个（严格白名单，零个人数据）")
 
     # 3. Mac 系统端侧识别助手
-    _compile_speech_helper(pkg_root, target)
+    _compile_speech_helper(app_root, target)
 
-    # 4. 双击启动脚本
-    _copy_launchers(pkg_root, target)
+    # 4. 内部备用排障脚本
+    _copy_launchers(app_root, target)
 
-    # 5. 同款图标与易辨认的启动入口
-    _add_icon_launcher(pkg_root, target, version)
+    # 5. Windows 原生启动器 exe 与极简使用说明
+    if target == "win":
+        _build_win_launcher(pkg_root)
+        _write_win_readme(pkg_root, version)
 
     # 6. 打 zip
     if not no_zip:
-        zip_path = _make_zip(pkg_root, OUT_DIR / f"{pkg_name}.zip")
+        zip_path = _make_zip(pkg_root, OUT_DIR / f"{pkg_name}.zip", target)
         print(f"\n✅ 便携绿色包已生成：{zip_path}")
         print(f"   解压目录：{pkg_root}")
         return zip_path

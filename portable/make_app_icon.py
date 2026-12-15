@@ -114,11 +114,22 @@ def _make_icns(iconset_dir: Path) -> Path:
 
 
 def _launcher_script() -> str:
-    """App 内启动脚本：定位自身所在目录，优先用内置便携 Python。"""
+    """App 内启动脚本：优先识别自包含 .app/Contents/Resources/app，回退旧版同级目录。"""
     return """#!/bin/bash
-# 录音助手 — 双击启动网页版（定位到 App 所在目录）
+# 录音助手 — 双击启动网页版（支持自包含 .app 与旧版便携目录）
 SELF="$(cd "$(dirname "$0")" && pwd)"
-ROOT="$(cd "$SELF/../../.." && pwd)"
+BUNDLED_APP="$SELF/../Resources/app"
+
+if [ -f "$BUNDLED_APP/portable/start_web.py" ]; then
+  ROOT="$(cd "$BUNDLED_APP" && pwd)"
+  if [ -z "$WORKBENCH_DATA_DIR" ]; then
+    export WORKBENCH_DATA_DIR="$HOME/Library/Application Support/录音分析助手/data"
+  fi
+  mkdir -p "$WORKBENCH_DATA_DIR"
+else
+  ROOT="$(cd "$SELF/../../.." && pwd)"
+fi
+
 cd "$ROOT" || exit 1
 
 if [ -x "$ROOT/python/bin/python3" ]; then
@@ -167,6 +178,10 @@ def _info_plist(version: str) -> str:
   <string>11.0</string>
   <key>NSHighResolutionCapable</key>
   <true/>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>录音分析助手需要访问麦克风以录制会议音频。</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>录音分析助手需要使用系统端侧语音识别进行实时转写。</string>
 </dict>
 </plist>
 """

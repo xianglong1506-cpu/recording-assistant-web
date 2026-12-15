@@ -31,7 +31,9 @@ PORT = int(os.environ.get("WORKBENCH_PORT", "8765"))
 URL = f"http://{HOST}:{PORT}"
 RESTART_EXIT_CODE = 42
 SHUTDOWN_EXIT_CODE = 43
-LOG_FILE = ROOT / "data" / "startup.log"
+_ENV_DATA_DIR = os.environ.get("WORKBENCH_DATA_DIR", "").strip()
+DATA_DIR = Path(_ENV_DATA_DIR).expanduser().resolve() if _ENV_DATA_DIR else (ROOT / "data")
+LOG_FILE = DATA_DIR / "startup.log"
 
 
 def _log(msg: str) -> None:
@@ -144,7 +146,7 @@ def main() -> int:
 
     env = os.environ.copy()
     env["WORKBENCH_AUTO_RESTART"] = "1"
-    env.setdefault("WORKBENCH_DATA_DIR", str(ROOT / "data"))
+    env.setdefault("WORKBENCH_DATA_DIR", str(DATA_DIR))
 
     threading.Thread(target=_wait_and_open_window, daemon=True).start()
     _log(f"正在启动录音分析助手本地服务：{URL}")
