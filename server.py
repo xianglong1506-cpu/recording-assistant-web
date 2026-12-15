@@ -1113,6 +1113,8 @@ def load_config() -> Dict[str, Any]:
         "whisper_model": "large-v3-turbo",
         "language": "zh",
         "custom_prompt": "",
+        "fast_model": "",
+        "analysis_depth": "standard",
         "glossary": list(DEFAULT_GLOSSARY),
         "asr_proofread": True,
         "model_profiles": [],
@@ -1727,6 +1729,58 @@ def _record_llm_usage(
         pass
 
 
+def _is_reasoning_model(m_name: str) -> bool:
+    ml = (m_name or "").strip().lower()
+    return any(k in ml for k in ("glm-5", "glm-4.7", "glm-4.6", "glm-4.5", "glm-z1", "deepseek-r1", "reasoner", "qwq", "o1", "o3"))
+
+
+def _is_zhipu_endpoint(model: str, base_url: str) -> bool:
+    ml = (model or "").strip().lower()
+    bl = (base_url or "").strip().lower()
+    return "bigmodel.cn" in bl or ml.startswith("glm-")
+
+
+def _apply_thinking_controls(
+    payload: Dict[str, Any],
+    model: str,
+    base_url: str,
+    thinking_mode: Optional[str],
+    reasoning_effort: Optional[str],
+) -> None:
+    """Apply provider-compatible thinking controls without blocking unsupported endpoints."""
+    if not _is_reasoning_model(model):
+        return
+    tmode = (thinking_mode or "").strip().lower()
+    reff = (reasoning_effort or "").strip().lower()
+    if tmode == "disabled":
+        if _is_zhipu_endpoint(model, base_url):
+            payload["thinking"] = {"type": "disabled"}
+        else:
+            payload["reasoning_effort"] = "low"
+        return
+    if tmode == "low":
+        payload["reasoning_effort"] = "low"
+        return
+    if reff and tmode != "enabled":
+        payload["reasoning_effort"] = reff
+
+
+def _resolve_task_cfg(cfg: Optional[Dict[str, Any]] = None, task_kind: str = "primary") -> Dict[str, Any]:
+    """Resolve model config for a task kind ('primary' or 'fast'). Zero-config auto-pairing."""
+    base = dict(cfg or load_config())
+    if task_kind != "fast":
+        return base
+    explicit_fast = str(base.get("fast_model") or "").strip()
+    if explicit_fast:
+        base["model"] = explicit_fast
+        return base
+    prov = str(base.get("provider") or "zhipu").strip()
+    preset_fast = str((PROVIDER_PRESETS.get(prov) or {}).get("fast_model") or "").strip()
+    if preset_fast:
+        base["model"] = preset_fast
+    return base
+
+
 def call_llm(
     messages: List[Dict[str, str]],
     cfg: Optional[Dict[str, Any]] = None,
@@ -1734,6 +1788,7 @@ def call_llm(
     max_tokens: Optional[int] = None,
     json_mode: bool = False,
     reasoning_effort: Optional[str] = None,
+    thinking_mode: Optional[str] = None,
 ) -> str:
     cfg = cfg or load_config()
     api_key = (cfg.get("api_key") or "").strip()
@@ -1750,18 +1805,16 @@ def call_llm(
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
 
-    def _is_reasoning_model(m_name: str) -> bool:
-        ml = (m_name or "").strip().lower()
-        return any(k in ml for k in ("glm-5", "glm-4.7", "glm-4.6", "glm-4.5", "glm-z1", "deepseek-r1", "reasoner", "qwq", "o1", "o3"))
-
     is_reason = _is_reasoning_model(model)
+    tmode = (thinking_mode or "").strip().lower()
     eff_max_tokens = int(max_tokens) if max_tokens else None
     if is_reason:
-        eff_max_tokens = max(eff_max_tokens or 0, 16384)
-    req_timeout = 300 if is_reason else 180
+        min_tok = 8192 if tmode == "disabled" else 16384
+        eff_max_tokens = max(eff_max_tokens or 0, min_tok)
+    req_timeout = 120 if (not is_reason or tmode == "disabled") else 240
     use_effort = (reasoning_effort or "").strip().lower() if (is_reason and reasoning_effort) else ""
 
-    def _do_request(use_json_mode: bool, effort_val: str) -> str:
+    def _do_request(use_json_mode: bool, effort_val: str, use_thinking: Optional[str]) -> str:
         payload: Dict[str, Any] = {
             "model": model,
             "messages": messages,
@@ -1771,8 +1824,7 @@ def call_llm(
             payload["max_tokens"] = eff_max_tokens
         if use_json_mode:
             payload["response_format"] = {"type": "json_object"}
-        if effort_val:
-            payload["reasoning_effort"] = effort_val
+        _apply_thinking_controls(payload, model, base_url, use_thinking, effort_val)
 
         req = urllib.request.Request(
             url,
@@ -1822,12 +1874,17 @@ def call_llm(
 
     use_json = json_mode
     cur_effort = use_effort
+    cur_thinking: Optional[str] = thinking_mode
     retry_delays = (2.0, 4.0, 8.0)
     for attempt in range(len(retry_delays) + 1):
         try:
-            return _do_request(use_json, cur_effort)
+            return _do_request(use_json, cur_effort, cur_thinking)
         except urllib.error.HTTPError as e:
             err_body = e.read().decode("utf-8", errors="ignore")
+            if cur_thinking and e.code in (400, 422):
+                print(f"[call_llm] dropping unsupported thinking={cur_thinking}: {err_body[:160]}", file=sys.stderr, flush=True)
+                cur_thinking = None
+                continue
             # Auto-drop reasoning_effort if provider/model rejects it (never block)
             if cur_effort and e.code in (400, 422):
                 print(f"[call_llm] dropping unsupported reasoning_effort={cur_effort}: {err_body[:160]}", file=sys.stderr, flush=True)
@@ -1858,6 +1915,7 @@ def call_llm_stream(
     temperature: float = 0.25,
     max_tokens: Optional[int] = None,
     reasoning_effort: Optional[str] = None,
+    thinking_mode: Optional[str] = None,
 ) -> Iterator[str]:
     """Stream text deltas from an OpenAI-compatible chat/completions endpoint."""
     cfg = cfg or load_config()
@@ -1882,12 +1940,12 @@ def call_llm_stream(
         "stream": True,
         "stream_options": {"include_usage": True},
     }
-    _ml = (model or "").strip().lower()
-    _is_reason = any(k in _ml for k in ("glm-5", "glm-4.7", "glm-4.6", "glm-4.5", "glm-z1", "deepseek-r1", "reasoner", "qwq", "o1", "o3"))
+    _is_reason = _is_reasoning_model(model)
+    _tmode = (thinking_mode or "").strip().lower()
     if _is_reason:
-        payload["max_tokens"] = max(int(max_tokens or 0), 24576)
-        if reasoning_effort and str(reasoning_effort).strip():
-            payload["reasoning_effort"] = str(reasoning_effort).strip().lower()
+        min_tok = 8192 if _tmode == "disabled" else 24576
+        payload["max_tokens"] = max(int(max_tokens or 0), min_tok)
+        _apply_thinking_controls(payload, model, base_url, thinking_mode, reasoning_effort)
     elif max_tokens:
         payload["max_tokens"] = int(max_tokens)
 
@@ -1901,6 +1959,8 @@ def call_llm_stream(
     attempt = 0
     downgraded_stream_opts = False
     downgraded_effort = False
+    downgraded_thinking = False
+    req_timeout = 120 if (not _is_reason or _tmode == "disabled") else 240
     while True:
         try:
             req = urllib.request.Request(
@@ -1909,10 +1969,15 @@ def call_llm_stream(
                 headers=headers,
                 method="POST",
             )
-            resp = urllib.request.urlopen(req, timeout=300 if _is_reason else 180)
+            resp = urllib.request.urlopen(req, timeout=req_timeout)
             break
         except urllib.error.HTTPError as e:
             err_body = e.read().decode("utf-8", errors="ignore")
+            if not downgraded_thinking and "thinking" in payload and e.code in (400, 422):
+                print(f"[call_llm_stream] dropping unsupported thinking: {err_body[:160]}", file=sys.stderr, flush=True)
+                payload.pop("thinking", None)
+                downgraded_thinking = True
+                continue
             if not downgraded_effort and "reasoning_effort" in payload and e.code in (400, 422):
                 print(f"[call_llm_stream] dropping unsupported reasoning_effort: {err_body[:160]}", file=sys.stderr, flush=True)
                 payload.pop("reasoning_effort", None)
@@ -2040,6 +2105,100 @@ def call_llm_stream(
             resp.close()
         except Exception:
             pass
+
+
+def _call_llm_with_fallback(
+    messages: List[Dict[str, str]],
+    cfg: Optional[Dict[str, Any]] = None,
+    task_kind: str = "fast",
+    temperature: float = 0.25,
+    max_tokens: Optional[int] = None,
+    json_mode: bool = False,
+    thinking_mode: Optional[str] = "disabled",
+    reasoning_effort: Optional[str] = None,
+) -> tuple[str, str]:
+    """Call LLM with task routing and automatic fallback to the alternate model on failure."""
+    base_cfg = dict(cfg or load_config())
+    target_cfg = _resolve_task_cfg(base_cfg, task_kind)
+    alt_kind = "primary" if task_kind == "fast" else "fast"
+    alt_cfg = _resolve_task_cfg(base_cfg, alt_kind)
+    try:
+        res = call_llm(
+            messages,
+            cfg=target_cfg,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            json_mode=json_mode,
+            reasoning_effort=reasoning_effort,
+            thinking_mode=thinking_mode,
+        )
+        return res, str(target_cfg.get("model") or "")
+    except Exception as first_err:
+        if alt_cfg.get("model") and alt_cfg.get("model") != target_cfg.get("model"):
+            print(
+                f"[llm-fallback] {target_cfg.get('model')} -> {alt_cfg.get('model')}: {first_err}",
+                file=sys.stderr,
+                flush=True,
+            )
+            res = call_llm(
+                messages,
+                cfg=alt_cfg,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                json_mode=json_mode,
+                reasoning_effort=reasoning_effort,
+                thinking_mode=thinking_mode,
+            )
+            return res, str(alt_cfg.get("model") or "")
+        raise
+
+
+def _call_llm_stream_with_fallback(
+    messages: List[Dict[str, str]],
+    cfg: Optional[Dict[str, Any]] = None,
+    task_kind: str = "fast",
+    temperature: float = 0.25,
+    max_tokens: Optional[int] = None,
+    thinking_mode: Optional[str] = "disabled",
+    reasoning_effort: Optional[str] = None,
+) -> Iterator[str]:
+    """Stream LLM with task routing and automatic fallback if the chosen model fails before yielding."""
+    base_cfg = dict(cfg or load_config())
+    target_cfg = _resolve_task_cfg(base_cfg, task_kind)
+    alt_kind = "primary" if task_kind == "fast" else "fast"
+    alt_cfg = _resolve_task_cfg(base_cfg, alt_kind)
+    yielded = False
+    try:
+        for chunk in call_llm_stream(
+            messages,
+            cfg=target_cfg,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            reasoning_effort=reasoning_effort,
+            thinking_mode=thinking_mode,
+        ):
+            if chunk:
+                yielded = True
+            yield chunk
+        return
+    except Exception as first_err:
+        if not yielded and alt_cfg.get("model") and alt_cfg.get("model") != target_cfg.get("model"):
+            print(
+                f"[llm-stream-fallback] {target_cfg.get('model')} -> {alt_cfg.get('model')}: {first_err}",
+                file=sys.stderr,
+                flush=True,
+            )
+            for chunk in call_llm_stream(
+                messages,
+                cfg=alt_cfg,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                reasoning_effort=reasoning_effort,
+                thinking_mode=thinking_mode,
+            ):
+                yield chunk
+            return
+        raise
 
 
 def build_transcript_text(meeting: Dict[str, Any], max_chars: int = 90000, include_notes: bool = True) -> str:
@@ -2519,14 +2678,19 @@ def _extract_structured_data(
     arch: Dict[str, Any],
     src_type: str,
     cfg: Dict[str, Any],
+    progress_cb: Optional[Callable[[int, str], None]] = None,
 ) -> tuple[Dict[str, Any], str, str]:
-    """Step 2 of unified pipeline: extract abstract, tags, chapters, action_items, mindmap, and archetype report_data from summary + transcript."""
+    """Step 2 of unified pipeline: extract abstract, tags, chapters, action_items, mindmap, and archetype report_data using fast model + slimmed context."""
     cats = load_categories()
     current_title = (meeting.get("title") or "").strip()
     title_is_filename = bool(meeting.get("title_is_filename"))
     policy = _anchor_policy(src_type)
     has_time_axis = src_type != "plain_text"
-    transcript_excerpt = build_transcript_text(meeting, max_chars=24000, include_notes=True)
+    summary_clean = (summary_md or "")[:16000]
+    # Slim input: Step 1 already condensed the transcript into structured minutes;
+    # only attach a compact timestamp/notes index unless minutes are unusually short.
+    excerpt_limit = 12000 if len(summary_clean) < 800 else 3500
+    transcript_excerpt = build_transcript_text(meeting, max_chars=excerpt_limit, include_notes=True)
     chapter_rule = (
         "按讨论演进划分 3–6 个章节；start 填该章节在逐字稿中对应的真实起始秒数（数字）"
         if has_time_axis
@@ -2539,7 +2703,7 @@ def _extract_structured_data(
     )
     report_hint = _REPORT_DATA_SCHEMA_HINTS.get(arch["key"], _REPORT_DATA_SCHEMA_HINTS["meeting"])
     sys_content = (
-        "你是中文企业会议结构化信息提取专家。请综合【会议纪要】与【逐字稿节选】，只输出一个严格合法的 JSON 对象（不要输出解释文字或多余文本）。\n"
+        "你是中文企业会议结构化信息提取专家。请综合【会议纪要】与【补充锚点】，只输出一个严格合法的 JSON 对象（不要输出解释文字或多余文本）。\n"
         "字符串值内部如需引号统一用中文直角引号「」，严禁未转义英文双引号。\n"
         + _skill_cards("struct", arch["key"])
     )
@@ -2561,31 +2725,76 @@ def _extract_structured_data(
         '  "mindmap": {"title": "中心主题", "children": [{"title": "一级分支1", "children": [{"title": "二级要点", "children": [{"title": "细节"}]}]}]},\n'
         f"  {report_hint}\n"
         "}\n\n"
-        f"【会议纪要】\n{(summary_md or '')[:16000]}\n\n"
+        f"【会议纪要】\n{summary_clean}\n\n"
         f"【逐字稿与补充笔记（节选）】\n{transcript_excerpt}"
     )
 
+    fast_cfg = _resolve_task_cfg(cfg, "fast")
+    primary_cfg = _resolve_task_cfg(cfg, "primary")
+    attempt_cfgs = [fast_cfg]
+    if primary_cfg.get("model") and primary_cfg.get("model") != fast_cfg.get("model"):
+        attempt_cfgs.append(primary_cfg)
+    else:
+        attempt_cfgs.append(fast_cfg)
+
     parsed: Optional[Dict[str, Any]] = None
     last_err = ""
-    for attempt in range(2):
+    for attempt, use_cfg in enumerate(attempt_cfgs):
+        mdl_name = str(use_cfg.get("model") or "")
         try:
-            raw = call_llm(
-                [
-                    {"role": "system", "content": sys_content},
-                    {"role": "user", "content": user_content if attempt == 0 else user_content[:26000]},
-                ],
-                cfg=cfg,
-                temperature=0.15 if attempt == 0 else 0.08,
-                max_tokens=16384,
-                json_mode=(attempt == 0),
-                reasoning_effort="low",
-            )
+            if progress_cb:
+                try:
+                    progress_cb(0, mdl_name)
+                except Exception:
+                    pass
+            if progress_cb:
+                buf: List[str] = []
+                acc_len = 0
+                last_report = time.time()
+                for chunk in call_llm_stream(
+                    [
+                        {"role": "system", "content": sys_content},
+                        {"role": "user", "content": user_content if attempt == 0 else user_content[:18000]},
+                    ],
+                    cfg=use_cfg,
+                    temperature=0.15 if attempt == 0 else 0.08,
+                    max_tokens=8192,
+                    thinking_mode="disabled",
+                ):
+                    if chunk:
+                        buf.append(chunk)
+                        acc_len += len(chunk)
+                        now_t = time.time()
+                        if now_t - last_report >= 1.5:
+                            last_report = now_t
+                            try:
+                                progress_cb(acc_len, mdl_name)
+                            except Exception:
+                                pass
+                raw = "".join(buf)
+                if acc_len > 0:
+                    try:
+                        progress_cb(acc_len, mdl_name)
+                    except Exception:
+                        pass
+            else:
+                raw = call_llm(
+                    [
+                        {"role": "system", "content": sys_content},
+                        {"role": "user", "content": user_content if attempt == 0 else user_content[:18000]},
+                    ],
+                    cfg=use_cfg,
+                    temperature=0.15 if attempt == 0 else 0.08,
+                    max_tokens=8192,
+                    json_mode=(attempt == 0),
+                    thinking_mode="disabled",
+                )
             parsed = _extract_json_block(raw)
             if isinstance(parsed, dict):
                 break
         except Exception as exc:
             last_err = str(exc)
-            print(f"[_extract_structured_data] attempt {attempt + 1} failed: {exc}", file=sys.stderr, flush=True)
+            print(f"[_extract_structured_data] attempt {attempt + 1} ({mdl_name}) failed: {exc}", file=sys.stderr, flush=True)
 
     if isinstance(parsed, dict):
         norm = _normalize_analysis(parsed, meeting)
@@ -2620,11 +2829,18 @@ def _extract_structured_data(
     return fallback_norm, "simplified", (last_err or "结构化提取失败")[:200]
 
 
-def run_ai_analysis(meeting: Dict[str, Any], template_key: str = "auto", custom_prompt: str = "") -> Dict[str, Any]:
+def run_ai_analysis(
+    meeting: Dict[str, Any],
+    template_key: str = "auto",
+    custom_prompt: str = "",
+    depth: str = "",
+) -> Dict[str, Any]:
     cfg = load_config()
     arch, effective_tpl_key, tpl = _resolve_minutes_template(meeting, template_key)
     effective_custom = (custom_prompt or "").strip() or (cfg.get("custom_prompt") or "").strip()
     src_type = _resolve_transcript_source(meeting)
+    eff_depth = (depth or cfg.get("analysis_depth") or "standard").strip().lower()
+    tmode = "enabled" if eff_depth == "deep" else "disabled"
 
     if not _has_llm_configured(cfg):
         res = generate_offline_fallback_analysis(meeting, effective_tpl_key)
@@ -2642,25 +2858,18 @@ def run_ai_analysis(meeting: Dict[str, Any], template_key: str = "auto", custom_
 
     # Step 1: Generate high-density Markdown minutes (never stuff Markdown inside JSON)
     md_messages = _build_minutes_messages(meeting, arch, tpl, src_type, effective_custom, transcript_text)
-    summary_md = ""
-    last_md_err: Optional[Exception] = None
-    for effort in (None, "low"):
-        try:
-            summary_md = call_llm(
-                md_messages,
-                cfg=cfg,
-                temperature=0.25,
-                max_tokens=8192,
-                json_mode=False,
-                reasoning_effort=effort,
-            ).strip()
-            if summary_md:
-                break
-        except Exception as e_md:
-            last_md_err = e_md
-            print(f"[run_ai_analysis] minutes step failed (effort={effort}): {e_md}", file=sys.stderr, flush=True)
+    summary_md, _ = _call_llm_with_fallback(
+        md_messages,
+        cfg=cfg,
+        task_kind="primary",
+        temperature=0.25,
+        max_tokens=8192,
+        json_mode=False,
+        thinking_mode=tmode,
+    )
+    summary_md = summary_md.strip()
     if not summary_md:
-        raise last_md_err or ValueError("模型未返回有效纪要内容，请点击「重新生成」重试或切换模型")
+        raise ValueError("模型未返回有效纪要内容，请点击「重新生成」重试或切换模型")
 
     # Step 2: Extract structured JSON (abstract, tags, chapters, actions, mindmap, report_data)
     norm, mindmap_mode, struct_err = _extract_structured_data(meeting, summary_md, arch, src_type, cfg)
@@ -2989,13 +3198,14 @@ def _proofread_segments(
             + json.dumps(src_texts, ensure_ascii=False)
         )
         try:
-            raw = call_llm(
+            raw, _ = _call_llm_with_fallback(
                 [{"role": "system", "content": sys_p}, {"role": "user", "content": usr_p}],
                 cfg=cfg,
+                task_kind="fast",
                 temperature=0.1,
                 max_tokens=8192,
                 json_mode=True,
-                reasoning_effort="low",
+                thinking_mode="disabled",
             )
             parsed = _extract_json_block(raw)
             fixed = parsed.get("texts") if isinstance(parsed, dict) else None
@@ -4850,6 +5060,7 @@ PROVIDER_PRESETS: Dict[str, Dict[str, Any]] = {
         "label": "智谱开放平台",
         "base_url": _HTTPS + "open.bigmodel.cn/api/paas/v4",
         "model": "GLM-5.3-flash",
+        "fast_model": "glm-4-flash",
         "models": [
             "GLM-5.4",
             "GLM-5.3",
@@ -4873,36 +5084,42 @@ PROVIDER_PRESETS: Dict[str, Dict[str, Any]] = {
         "label": "深度求索",
         "base_url": _HTTPS + "api.deepseek.com/v1",
         "model": "deepseek-chat",
+        "fast_model": "deepseek-chat",
         "models": ["deepseek-chat", "deepseek-reasoner"],
     },
     "kimi": {
         "label": "Kimi 中国版",
         "base_url": _HTTPS + "api.moonshot.cn/v1",
         "model": "moonshot-v1-32k",
+        "fast_model": "moonshot-v1-32k",
         "models": ["moonshot-v1-32k", "moonshot-v1-128k", "kimi-k2-0711-preview"],
     },
     "minimax": {
         "label": "MiniMax 中国版",
         "base_url": _HTTPS + "api.minimax.chat/v1",
         "model": "MiniMax-Text-01",
+        "fast_model": "abab6.5s-chat",
         "models": ["MiniMax-Text-01", "abab6.5s-chat"],
     },
     "qwen": {
         "label": "通义千问 DashScope",
         "base_url": _HTTPS + "dashscope.aliyuncs.com/compatible-mode/v1",
         "model": "qwen-plus",
+        "fast_model": "qwen-turbo",
         "models": ["qwen-plus", "qwen-turbo", "qwen-max"],
     },
     "gemini": {
         "label": "Google Gemini",
         "base_url": _HTTPS + "generativelanguage.googleapis.com/v1beta/openai",
         "model": "gemini-2.5-flash",
+        "fast_model": "gemini-2.5-flash",
         "models": ["gemini-2.5-flash", "gemini-2.5-pro"],
     },
     "openai": {
         "label": "OpenAI",
         "base_url": _HTTPS + "api.openai.com/v1",
         "model": "gpt-4o-mini",
+        "fast_model": "gpt-4o-mini",
         "models": ["gpt-4o-mini", "gpt-4.1-mini", "gpt-4o"],
     },
     "ollama": {
@@ -4942,6 +5159,7 @@ def api_get_config():
     cat_items = load_category_items()
     return {
         "config": masked,
+        "resolved_fast_model": _resolve_task_cfg(cfg, "fast").get("model", ""),
         "profiles": profiles_masked,
         "provider_keys_masked": provider_keys_masked,
         "auto_models": cfg.get("auto_models") if isinstance(cfg.get("auto_models"), dict) else {},
@@ -4968,6 +5186,8 @@ class ConfigUpdate(BaseModel):
     whisper_model: Optional[str] = None
     language: Optional[str] = None
     custom_prompt: Optional[str] = None
+    fast_model: Optional[str] = None
+    analysis_depth: Optional[str] = None
     glossary: Optional[List[str]] = None
     asr_proofread: Optional[bool] = None
 
@@ -5123,6 +5343,11 @@ def api_save_config(body: ConfigUpdate):
         cfg["language"] = body.language.strip()
     if body.custom_prompt is not None:
         cfg["custom_prompt"] = body.custom_prompt.strip()
+    if body.fast_model is not None:
+        cfg["fast_model"] = body.fast_model.strip()
+    if body.analysis_depth is not None:
+        d_val = body.analysis_depth.strip().lower()
+        cfg["analysis_depth"] = "deep" if d_val == "deep" else "standard"
     if body.glossary is not None:
         cfg["glossary"] = [str(t).strip() for t in body.glossary if str(t).strip()][:120]
     if body.asr_proofread is not None:
@@ -5131,6 +5356,7 @@ def api_save_config(body: ConfigUpdate):
     return {
         "ok": True,
         "has_api_key": bool(cfg.get("api_key", "").strip()),
+        "resolved_fast_model": _resolve_task_cfg(cfg, "fast").get("model", ""),
         "active_profile_id": cfg.get("active_profile_id", ""),
         "profiles": [_mask_profile(p) for p in cfg.get("model_profiles", [])],
     }
@@ -7114,15 +7340,16 @@ def _generate_survey_html_via_json(
             )
         try:
             raw = "".join(
-                call_llm_stream(
+                _call_llm_stream_with_fallback(
                     [
                         {"role": "system", "content": sys_prompt},
                         {"role": "user", "content": cur_user_prompt},
                     ],
                     cfg=cfg,
+                    task_kind="fast",
                     temperature=0.1 if attempt_idx == 0 else 0.05,
-                    max_tokens=16384,
-                    reasoning_effort="low",
+                    max_tokens=8192,
+                    thinking_mode="disabled",
                 )
             )
             parsed = _extract_json_block(raw)
@@ -8057,13 +8284,87 @@ def api_retranscribe_meeting(meeting_id: str, background_tasks: BackgroundTasks,
 class AnalyzeRequest(BaseModel):
     template_key: str = "auto"
     custom_prompt: Optional[str] = None
+    depth: Optional[str] = None
+    minutes_only: bool = False
+
+
+class RegenerateMindmapRequest(BaseModel):
+    depth: Optional[str] = None
+
+
+@app.post("/api/meetings/{meeting_id}/regenerate-mindmap")
+def api_regenerate_mindmap(meeting_id: str, body: Optional[RegenerateMindmapRequest] = None):
+    """Regenerate only the mindmap for a meeting without touching minutes or HTML."""
+    m = load_meeting(meeting_id)
+    cfg = load_config()
+    if not _has_llm_configured(cfg):
+        raise HTTPException(status_code=400, detail="请先配置大模型 API Key")
+    t0 = time.time()
+    eff_depth = ((body.depth if body else None) or cfg.get("analysis_depth") or "standard").strip().lower()
+    use_deep = eff_depth == "deep"
+    task_kind = "primary" if use_deep else "fast"
+    tmode = "enabled" if use_deep else "disabled"
+
+    tpl_key = m.get("active_template") or "auto"
+    summary_md = str((m.get("summaries") or {}).get(tpl_key) or "").strip()
+    if not summary_md and m.get("summaries"):
+        summary_md = str(next((v for v in m["summaries"].values() if str(v).strip()), "")).strip()
+    source_text = summary_md[:16000] if summary_md else build_transcript_text(m, max_chars=16000, include_notes=True)
+    if not source_text:
+        raise HTTPException(status_code=400, detail="当前记录暂无纪要或逐字稿内容，无法生成导图")
+
+    arch = detect_meeting_archetype(m.get("title", ""), m.get("category", ""), m.get("segments"))
+    title = (m.get("title") or "会议主题").strip()
+    sys_msg = (
+        "你是企业级思维导图架构师。请严格根据下方会议内容提炼 1 个 JSON 对象：{\"mindmap\": {\"title\": \"...\", \"children\": [...]}}。\n"
+        "字符串值内部如需引号统一用中文直角引号「」，严禁未转义英文双引号。\n"
+        + _skill_cards("mindmap", arch["key"])
+    )
+    usr_msg = (
+        f"【会议标题】{title}\n"
+        f"【推荐一级分支骨架（3–5 个一级分支）】{arch['mindmap_skeleton']}\n"
+        "【要求】最多 3 层（中心主题 → 一级分支 → 二级/三级要点），叶节点精炼到 10–25 字，保留关键数字与 [MM:SS] 锚点。\n\n"
+        f"【内容依据】\n{source_text}"
+    )
+    try:
+        raw, used_model = _call_llm_with_fallback(
+            [{"role": "system", "content": sys_msg}, {"role": "user", "content": usr_msg}],
+            cfg=cfg,
+            task_kind=task_kind,
+            temperature=0.15,
+            max_tokens=4096,
+            json_mode=True,
+            thinking_mode=tmode,
+        )
+        parsed = _extract_json_block(raw)
+        mm = parsed.get("mindmap") if isinstance(parsed, dict) and isinstance(parsed.get("mindmap"), dict) else parsed
+        if not isinstance(mm, dict) or len(mm.get("children") or []) < 2:
+            raise ValueError("模型返回的导图分支不足，请重试")
+        m["mindmap"] = mm
+        m["mindmap_mode"] = "ai"
+        m.pop("struct_error", None)
+        enforce_v2_quality_gates(m)
+        save_meeting(meeting_id, m)
+        return {
+            "ok": True,
+            "meeting": m,
+            "model": used_model,
+            "elapsed_sec": round(time.time() - t0, 1),
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"导图重新生成失败：{exc}")
 
 
 @app.post("/api/meetings/{meeting_id}/analyze")
 def api_analyze_meeting(meeting_id: str, body: AnalyzeRequest):
     m = load_meeting(meeting_id)
     try:
-        analysis = run_ai_analysis(m, template_key=body.template_key, custom_prompt=body.custom_prompt or "")
+        analysis = run_ai_analysis(
+            m,
+            template_key=body.template_key,
+            custom_prompt=body.custom_prompt or "",
+            depth=body.depth or "",
+        )
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -8169,10 +8470,13 @@ def api_analyze_meeting_stream(meeting_id: str, body: AnalyzeRequest):
                 break
 
     active_mdl = str(cfg.get("model") or "")
+    eff_depth = (body.depth or cfg.get("analysis_depth") or "standard").strip().lower()
+    tmode = "enabled" if eff_depth == "deep" else "disabled"
+    depth_label = "深度思考" if eff_depth == "deep" else "标准极速"
     job = _start_meeting_job(
         meeting_id,
         "analyze_minutes",
-        f"正在调用 {active_mdl or '大模型'} 提炼结构化纪要...",
+        f"正在调用 {active_mdl or '大模型'}（{depth_label}）提炼结构化纪要...",
         progress=20,
         model=active_mdl,
     )
@@ -8181,28 +8485,20 @@ def api_analyze_meeting_stream(meeting_id: str, body: AnalyzeRequest):
         parts_local: List[str] = []
         cond = job["cond"]
         try:
-            stream_err: Optional[Exception] = None
-            for effort in (None, "low"):
-                parts_local = []
-                try:
-                    for chunk in call_llm_stream(md_messages, cfg=cfg, max_tokens=8192, reasoning_effort=effort):
-                        if _is_job_cancelled(meeting_id):
-                            return
-                        if chunk:
-                            parts_local.append(chunk)
-                            with cond:
-                                job["stream_chunks"].append(chunk)
-                                cond.notify_all()
-                    if "".join(parts_local).strip():
-                        stream_err = None
-                        break
-                except Exception as e_st:
-                    stream_err = e_st
-                    if parts_local or effort == "low":
-                        raise
-                    print(f"[analyze-stream] retry with reasoning_effort=low after: {e_st}", file=sys.stderr, flush=True)
-            if stream_err:
-                raise stream_err
+            for chunk in _call_llm_stream_with_fallback(
+                md_messages,
+                cfg=cfg,
+                task_kind="primary",
+                max_tokens=8192,
+                thinking_mode=tmode,
+            ):
+                if _is_job_cancelled(meeting_id):
+                    return
+                if chunk:
+                    parts_local.append(chunk)
+                    with cond:
+                        job["stream_chunks"].append(chunk)
+                        cond.notify_all()
             summary_md = "".join(parts_local).strip()
             if not summary_md:
                 _finish_meeting_job(meeting_id, status="error", progress=100, stage="模型未返回有效纪要内容", error="模型未返回有效纪要内容")
@@ -8216,15 +8512,42 @@ def api_analyze_meeting_stream(meeting_id: str, body: AnalyzeRequest):
             latest["transcript_source"] = src_type
             save_meeting(meeting_id, latest)
 
+            if body.minutes_only:
+                enforce_v2_quality_gates(latest)
+                save_meeting(meeting_id, latest)
+                _finish_meeting_job(
+                    meeting_id,
+                    status="completed",
+                    progress=100,
+                    stage="纪要已重新生成",
+                    result_meeting=latest,
+                    step_updates={"minutes": "done"},
+                )
+                return
+
             if _is_job_cancelled(meeting_id):
                 return
+            fast_mdl = str(_resolve_task_cfg(cfg, "fast").get("model") or active_mdl)
             _update_meeting_job(
                 meeting_id,
                 progress=78,
-                stage=f"按 {arch['name']} 规则卡提取摘要、待办、思维导图与报告数据...",
+                stage=f"正用 {fast_mdl} 提取摘要、待办与导图...",
                 step_updates={"minutes": "done", "struct": "running"},
+                model=fast_mdl,
             )
-            norm, mindmap_mode, struct_err = _extract_structured_data(latest, summary_md, arch, src_type, cfg)
+
+            def _struct_progress(chars_len: int, cur_mdl: str) -> None:
+                if _is_job_cancelled(meeting_id):
+                    return
+                if chars_len > 0:
+                    msg = f"正用 {cur_mdl} 提取待办与导图（已生成 {chars_len} 字）..."
+                else:
+                    msg = f"正用 {cur_mdl} 提取摘要、待办与导图..."
+                _update_meeting_job(meeting_id, progress=78, stage=msg, model=cur_mdl)
+
+            norm, mindmap_mode, struct_err = _extract_structured_data(
+                latest, summary_md, arch, src_type, cfg, progress_cb=_struct_progress
+            )
             latest = load_meeting(meeting_id)
             latest.setdefault("summaries", {})[tpl_key] = summary_md
             if norm.get("abstract"):
@@ -8550,7 +8873,7 @@ def api_chat_meeting(meeting_id: str, body: ChatRequest):
             messages.append({"role": turn["role"], "content": turn["content"]})
     messages.append({"role": "user", "content": question})
     try:
-        answer = call_llm(messages, max_tokens=2048)
+        answer, _ = _call_llm_with_fallback(messages, task_kind="fast", max_tokens=2048, thinking_mode="disabled")
         hist = list(m.get("chat_history") or [])
         hist.append({"role": "user", "content": question})
         hist.append({"role": "assistant", "content": answer})
@@ -8577,7 +8900,7 @@ def api_chat_meeting_stream(meeting_id: str, body: ChatRequest):
     def _event_stream() -> Iterator[str]:
         parts: List[str] = []
         try:
-            for chunk in call_llm_stream(messages, max_tokens=2048):
+            for chunk in _call_llm_stream_with_fallback(messages, task_kind="fast", max_tokens=2048, thinking_mode="disabled"):
                 if chunk:
                     parts.append(chunk)
                     yield f"data: {json.dumps({'type': 'delta', 'content': chunk}, ensure_ascii=False)}\n\n"
@@ -8868,7 +9191,7 @@ def api_stream_global_chat(chat_id: str, body: GlobalChatStreamReq):
     def _event_stream() -> Iterator[str]:
         parts: List[str] = []
         try:
-            for chunk in call_llm_stream(messages, max_tokens=2048):
+            for chunk in _call_llm_stream_with_fallback(messages, task_kind="fast", max_tokens=2048, thinking_mode="disabled"):
                 if chunk:
                     parts.append(chunk)
                     yield f"data: {json.dumps({'type': 'delta', 'content': chunk}, ensure_ascii=False)}\n\n"
@@ -8958,7 +9281,7 @@ def api_live_assist_stream(body: LiveAssistRequest):
     def _event_stream() -> Iterator[str]:
         parts: List[str] = []
         try:
-            for chunk in call_llm_stream(messages, max_tokens=1536):
+            for chunk in _call_llm_stream_with_fallback(messages, task_kind="fast", max_tokens=1536, thinking_mode="disabled"):
                 if chunk:
                     parts.append(chunk)
                     yield f"data: {json.dumps({'type': 'delta', 'content': chunk}, ensure_ascii=False)}\n\n"
@@ -9183,7 +9506,7 @@ def api_ai_organize_preview():
                 },
                 {"role": "user", "content": json.dumps(brief_list, ensure_ascii=False)},
             ]
-            raw = call_llm(prompt, cfg=cfg, temperature=0.2, max_tokens=2048, json_mode=True)
+            raw, _ = _call_llm_with_fallback(prompt, cfg=cfg, task_kind="fast", temperature=0.2, max_tokens=2048, json_mode=True, thinking_mode="disabled")
             parsed = _extract_json_block(raw)
             ai_map = {str(it.get("id")): it for it in (parsed.get("suggestions") or []) if isinstance(it, dict) and it.get("id")}
             for m in picked:

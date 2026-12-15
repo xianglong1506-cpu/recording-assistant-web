@@ -4478,3 +4478,32 @@ mark { background: #FEF08A; color: #1D1D1F; padding: 0 2px; border-radius: 3px; 
 .seg-item.seg-failed .seg-text {
   color: #b91c1c;
 }
+.depth-pill-group {
+  display: inline-flex;
+  align-items: center;
+  background: #f1f5f9;
+  border: 1px solid var(--border-soft);
+  border-radius: 7px;
+  padding: 2px;
+  gap: 2px;
+}
+.depth-pill {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 3px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.depth-pill:hover {
+  color: var(--text-primary);
+}
+.depth-pill.active {
+  background: #ffffff;
+  color: var(--accent, #0f766e);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+  font-weight: 600;
+}

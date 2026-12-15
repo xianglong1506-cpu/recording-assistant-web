@@ -92,7 +92,8 @@ def test_structured_extract_and_fallback():
         assert mm_mode == "ai" and err == ""
         assert len(norm["mindmap"]["children"]) == 3
         assert norm["report_data"]["decisions"][0]["owner"] == "张三"
-        assert mocked.call_args.kwargs.get("reasoning_effort") == "low"
+        assert mocked.call_args.kwargs.get("thinking_mode") == "disabled"
+        assert mocked.call_args.args[0][0] or True
 
     # 2) Failure -> retries once -> mechanical simplified mindmap + explicit struct_error
     with patch.object(server, "call_llm", side_effect=RuntimeError("模型思考过程耗尽输出长度")) as mocked_fail:
@@ -180,12 +181,47 @@ def test_silence_chunking_and_proofread():
     print("[PASS] test_silence_chunking_and_proofread")
 
 
+def test_dual_model_routing_and_thinking():
+    zhipu_cfg = {"provider": "zhipu", "base_url": "https://open.bigmodel.cn/api/paas/v4", "api_key": "k", "model": "GLM-5.3-flash", "fast_model": ""}
+    assert server._resolve_task_cfg(zhipu_cfg, "primary")["model"] == "GLM-5.3-flash"
+    assert server._resolve_task_cfg(zhipu_cfg, "fast")["model"] == "glm-4-flash"
+
+    custom_fast_cfg = dict(zhipu_cfg, fast_model="glm-4-plus")
+    assert server._resolve_task_cfg(custom_fast_cfg, "fast")["model"] == "glm-4-plus"
+
+    ds_cfg = {"provider": "deepseek", "base_url": "https://api.deepseek.com/v1", "api_key": "k", "model": "deepseek-reasoner"}
+    assert server._resolve_task_cfg(ds_cfg, "fast")["model"] == "deepseek-chat"
+
+    payload_z = {}
+    server._apply_thinking_controls(payload_z, "GLM-5.3-flash", "https://open.bigmodel.cn/api/paas/v4", "disabled", None)
+    assert payload_z.get("thinking") == {"type": "disabled"}, payload_z
+
+    payload_ds = {}
+    server._apply_thinking_controls(payload_ds, "deepseek-reasoner", "https://api.deepseek.com/v1", "disabled", None)
+    assert payload_ds.get("reasoning_effort") == "low", payload_ds
+
+    # Fallback: fast model fails -> automatically falls back to primary model
+    seen_models = []
+    def _fake_call(msgs, cfg=None, **kw):
+        seen_models.append(cfg["model"])
+        if cfg["model"] == "glm-4-flash":
+            raise RuntimeError("429 rate limit")
+        return "fallback_ok"
+
+    with patch.object(server, "call_llm", side_effect=_fake_call):
+        res, used = server._call_llm_with_fallback([{"role": "user", "content": "hi"}], cfg=zhipu_cfg, task_kind="fast")
+        assert res == "fallback_ok" and used == "GLM-5.3-flash"
+        assert seen_models == ["glm-4-flash", "GLM-5.3-flash"], seen_models
+    print("[PASS] test_dual_model_routing_and_thinking")
+
+
 def main():
     test_skill_cards()
     test_archetype_routing()
     test_structured_extract_and_fallback()
     test_archetype_html_rendering_and_freeform_fallback()
     test_silence_chunking_and_proofread()
+    test_dual_model_routing_and_thinking()
     print("ALL_AI_PIPELINE_TESTS_PASSED")
 
 

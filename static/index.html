@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>录音助手 · 智能语音纪要</title>
-<link rel="stylesheet" href="/static/styles.css?v=20261215-6" />
+<link rel="stylesheet" href="/static/styles.css?v=20261215-7" />
 </head>
 <body>
 <div class="app-shell" id="app-shell">
@@ -634,8 +634,13 @@
                 <svg class="ui-ico sm" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
                 <span>复制</span>
               </button>
+              <div class="depth-pill-group" id="analysis-depth-group" title="标准极速：关闭长思考，约 20–40 秒出纪要；深度思考：开启完整推理">
+                <button type="button" class="depth-pill active" id="btn-depth-standard" onclick="setAnalysisDepth('standard')">标准</button>
+                <button type="button" class="depth-pill" id="btn-depth-deep" onclick="setAnalysisDepth('deep')">深度</button>
+              </div>
               <button class="btn" style="padding:5px 10px;font-size:12.5px;" id="btn-ai-custom" title="输入自定义设计要求，用大模型按你的想法重新生成纪要与导图" onclick="runAiAnalyzeWithCustomPrompt()">🎨 自定义要求</button>
-              <button class="btn accent" style="padding:5px 11px;font-size:12.5px;" id="btn-ai-analyze" onclick="runAiAnalyze()">↻ 重新生成</button>
+              <button class="btn" style="padding:5px 10px;font-size:12.5px;" id="btn-ai-analyze" title="仅重新生成当前纪要，不覆盖导图和 HTML" onclick="runAiAnalyze(undefined, '', { minutesOnly: true })">↻ 重生成纪要</button>
+              <button class="btn accent" style="padding:5px 11px;font-size:12.5px;" id="btn-ai-analyze-all" title="重新生成全套：纪要 + 待办 + 思维导图 + HTML 报告" onclick="runAiAnalyze(undefined, '', { minutesOnly: false })">⚡ 全套重跑</button>
             </div>
             <div class="tpl-add-menu hidden" id="tpl-add-menu"></div>
           </div>
@@ -717,13 +722,14 @@
               <button type="button" class="mm-tool-btn" onclick="mmExpandAll()">全部展开</button>
               <button type="button" class="mm-tool-btn" onclick="mmCollapseAll()">折叠二级</button>
               <span class="mm-bar-sep"></span>
+              <button type="button" class="mm-tool-btn" id="btn-mm-regen" onclick="regenerateMindmapOnly()" title="仅按当前纪要重新生成思维导图（约 5–15 秒，不改动纪要和 HTML）">↻ 重生成导图</button>
               <button type="button" class="mm-tool-btn" onclick="exportMindmapSvg()">导出 SVG</button>
               <button type="button" class="mm-tool-btn primary" onclick="exportFile('mm')">导出 XMind</button>
             </div>
           </div>
           <div id="mm-simplified-banner" class="mm-simplified-banner hidden">
             <span id="mm-simplified-text">当前思维导图为简化版（结构化提取未完成），可重新生成完整导图。</span>
-            <button type="button" class="mm-tool-btn primary" onclick="runAiAnalyze('auto')">↻ 重新生成导图</button>
+            <button type="button" class="mm-tool-btn primary" onclick="regenerateMindmapOnly()">↻ 重新生成导图</button>
           </div>
           <div class="mm-canvas-stage">
             <svg id="mindmap-svg" class="mindmap-svg"></svg>
@@ -985,6 +991,7 @@
             <svg class="cfg-select-arrow" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
           </div>
           <input id="cfg-model" class="cfg-input cfg-model-custom hidden" placeholder="输入模型名称，例如 GLM-5.4 / deepseek-chat / gpt-4o" />
+          <div id="cfg-fast-model-hint" style="font-size:11.5px;color:var(--text-muted);margin-top:5px;">双模型自动分工：导图 / 校对 / 问答默认走极速辅助模型（可在下方「高级设置」改绑）</div>
         </div>
 
         <div class="cfg-quota-card" id="cfg-quota-card">
@@ -1027,6 +1034,10 @@
         </div>
 
         <div class="cfg-advanced hidden" id="cfg-advanced-panel">
+          <div class="cfg-field">
+            <label class="cfg-label" for="cfg-fast-model">快速辅助模型（导图 / 校对 / 问答，可选）</label>
+            <input id="cfg-fast-model" class="cfg-input" placeholder="留空自动匹配（推荐：智谱 → glm-4-flash，DeepSeek → deepseek-chat）" />
+          </div>
           <div class="cfg-field">
             <label class="cfg-label" for="cfg-baseurl">API Base URL</label>
             <input id="cfg-baseurl" class="cfg-input" placeholder="open.bigmodel.cn/api/paas/v4" />
@@ -1217,7 +1228,7 @@
 
 <div id="ctx-menu" class="ctx-menu hidden" onclick="event.stopPropagation()"></div>
 <div class="toast" id="toast"></div>
-<script src="/static/app.js?v=20261215-6"></script>
+<script src="/static/app.js?v=20261215-7"></script>
 
 <div id="post-record-archetype-card" class="post-rec-arch-card hidden" role="dialog" aria-label="选择 HTML 报告模版">
   <div class="post-rec-arch-head">

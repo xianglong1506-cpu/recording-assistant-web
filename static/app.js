@@ -1319,6 +1319,16 @@ function _fillConfigFormFromProfile(prof) {
   document.getElementById('cfg-whisper').value = appConfig.whisper_model || 'large-v3-turbo';
   const customPromptEl = document.getElementById('cfg-custom-prompt');
   if (customPromptEl) customPromptEl.value = appConfig.custom_prompt || '';
+  const fastEl = document.getElementById('cfg-fast-model');
+  if (fastEl) fastEl.value = appConfig.fast_model || '';
+  const fastHintEl = document.getElementById('cfg-fast-model-hint');
+  if (fastHintEl) {
+    const autoFast = (preset && preset.fast_model) || '';
+    const effFast = (appConfig.fast_model || '').trim() || autoFast;
+    fastHintEl.textContent = effFast
+      ? `双模型自动分工：导图 / 校对 / 问答自动走 ${effFast}（同 Key 免配；可在高级设置改绑）`
+      : '双模型自动分工：导图 / 校对 / 问答默认跟随当前模型（可在高级设置改绑）';
+  }
   const glossaryEl = document.getElementById('cfg-glossary');
   if (glossaryEl) {
     const gList = Array.isArray(appConfig.glossary) ? appConfig.glossary : [];
@@ -1484,6 +1494,8 @@ async function saveApiConfig() {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       whisper_model: document.getElementById('cfg-whisper').value,
+      fast_model: (document.getElementById('cfg-fast-model')?.value || '').trim(),
+      analysis_depth: getEffectiveAnalysisDepth(),
       custom_prompt: (document.getElementById('cfg-custom-prompt')?.value || '').trim(),
       glossary: (document.getElementById('cfg-glossary')?.value || '')
         .split(/[\n,，、]+/)
@@ -5020,17 +5032,67 @@ async function runAiAnalyzeWithCustomPrompt() {
   await runAiAnalyze(undefined, promptText);
 }
 
-async function runAiAnalyze(overrideTpl, customPrompt = '') {
+let currentAnalysisDepth = 'standard';
+
+function getEffectiveAnalysisDepth() {
+  return currentAnalysisDepth || appConfig.analysis_depth || 'standard';
+}
+
+function setAnalysisDepth(depth) {
+  currentAnalysisDepth = depth === 'deep' ? 'deep' : 'standard';
+  const stdBtn = document.getElementById('btn-depth-standard');
+  const deepBtn = document.getElementById('btn-depth-deep');
+  if (stdBtn) stdBtn.classList.toggle('active', currentAnalysisDepth === 'standard');
+  if (deepBtn) deepBtn.classList.toggle('active', currentAnalysisDepth === 'deep');
+}
+
+async function regenerateMindmapOnly() {
   if (!currentMeeting) return;
-  const btn = document.getElementById('btn-ai-analyze');
+  const btn = document.getElementById('btn-mm-regen');
+  const oldTxt = btn ? btn.textContent : '↻ 重生成导图';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '生成中...';
+  }
+  showToast('正在按当前纪要单独重新生成思维导图...', 4000);
+  try {
+    const res = await fetch(`/api/meetings/${currentMeeting.id}/regenerate-mindmap`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ depth: getEffectiveAnalysisDepth() }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || '导图重新生成失败');
+    if (data.meeting) {
+      currentMeeting = data.meeting;
+      renderMindmap();
+      renderMeetingsList();
+    }
+    showToast(`思维导图已刷新（${data.model || '快速模型'} · ${data.elapsed_sec || '-'}s）`, 3200);
+  } catch (err) {
+    showToast(err.message || '导图生成失败', 4000);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = oldTxt;
+    }
+  }
+}
+
+async function runAiAnalyze(overrideTpl, customPrompt = '', opts = {}) {
+  if (!currentMeeting) return;
+  const minutesOnly = Boolean(opts && opts.minutesOnly);
+  const btn = document.getElementById(minutesOnly ? 'btn-ai-analyze' : 'btn-ai-analyze-all') || document.getElementById('btn-ai-analyze');
+  const defaultBtnText = minutesOnly ? '↻ 重生成纪要' : '⚡ 全套重跑';
   if (analyzeAbortCtrl) {
     analyzeAbortCtrl.abort();
     analyzeAbortCtrl = null;
-    if (btn) btn.textContent = '↻ 重新生成';
+    if (btn) btn.textContent = defaultBtnText;
     showToast('已停止生成纪要');
     return;
   }
   const tpl = overrideTpl || (activeTemplateKey && !['efficient', 'interview', 'action'].includes(activeTemplateKey) ? activeTemplateKey : 'auto');
+  const depth = getEffectiveAnalysisDepth();
   analyzeAbortCtrl = new AbortController();
   if (btn) btn.textContent = '■ 停止生成';
 
@@ -5039,15 +5101,17 @@ async function runAiAnalyze(overrideTpl, customPrompt = '') {
   currentMeeting.active_job = {
     type: 'analyze_minutes',
     status: 'running',
-    stage: `正在调用 ${appConfig.model || '大模型'} 提炼结构化纪要...`,
+    stage: `正在调用 ${appConfig.model || '大模型'}（${depth === 'deep' ? '深度思考' : '标准极速'}）提炼结构化纪要...`,
     progress: 25,
     model: appConfig.model || '',
     started_at: Date.now() / 1000,
-    steps: [
-      { key: 'minutes', label: '提炼结构化纪要', status: 'running' },
-      { key: 'struct', label: '提取待办与导图', status: 'pending' },
-      { key: 'html', label: '生成 HTML 报告', status: 'pending' },
-    ],
+    steps: minutesOnly
+      ? [{ key: 'minutes', label: '提炼结构化纪要', status: 'running' }]
+      : [
+          { key: 'minutes', label: '提炼结构化纪要', status: 'running' },
+          { key: 'struct', label: '提取待办与导图', status: 'pending' },
+          { key: 'html', label: '生成 HTML 报告', status: 'pending' },
+        ],
   };
   renderDetailStatusBanner();
   startPollingProgress();
@@ -5057,7 +5121,7 @@ async function runAiAnalyze(overrideTpl, customPrompt = '') {
     const res = await fetch(`/api/meetings/${currentMeeting.id}/analyze/stream`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ template_key: tpl, custom_prompt: customPrompt || '' }),
+      body: JSON.stringify({ template_key: tpl, custom_prompt: customPrompt || '', depth, minutes_only: minutesOnly }),
       signal: analyzeAbortCtrl.signal,
     });
     if (!res.ok) {
@@ -5086,6 +5150,8 @@ async function runAiAnalyze(overrideTpl, customPrompt = '') {
       renderDetailHtmlTab();
       if (doneMeeting.struct_error) {
         showToast('纪要已生成，但导图/待办提取异常（已用简化版导图兜底）：' + doneMeeting.struct_error, 5500);
+      } else if (minutesOnly) {
+        showToast('✨ AI 纪要已重新生成（导图与 HTML 保持不变）');
       } else {
         showToast('✨ AI 纪要、思维导图与 HTML 报告已同步更新');
       }
@@ -5105,7 +5171,7 @@ async function runAiAnalyze(overrideTpl, customPrompt = '') {
     }
   } finally {
     analyzeAbortCtrl = null;
-    if (btn) btn.textContent = '↻ 重新生成';
+    if (btn) btn.textContent = defaultBtnText;
   }
 }
 
