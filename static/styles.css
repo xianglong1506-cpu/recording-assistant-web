@@ -4442,3 +4442,39 @@ mark { background: #FEF08A; color: #1D1D1F; padding: 0 2px; border-radius: 3px; 
 .diag-dot.err { background: #DC2626; box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.14); }
 .sys-diag-name { font-size: 12.5px; font-weight: 600; color: var(--text-primary); }
 .sys-diag-detail { font-size: 11.5px; color: var(--text-muted); margin-top: 2px; word-break: break-word; }
+
+/* ---- v1.0.4 AI Quality: Simplified Mindmap Banner & Proofread Transcript Badges ---- */
+.mm-simplified-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 14px;
+  margin: 0 12px 8px;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  border-radius: 10px;
+  font-size: 12.5px;
+  color: #92400e;
+}
+.mm-simplified-banner.hidden {
+  display: none;
+}
+.seg-proofread-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  font-size: 11px;
+  border-radius: 999px;
+  background: #f0fdfa;
+  color: #0f766e;
+  border: 1px solid #99f6e4;
+  cursor: help;
+}
+.seg-item.seg-failed {
+  background: #fef2f2;
+  border-color: #fecaca;
+}
+.seg-item.seg-failed .seg-text {
+  color: #b91c1c;
+}

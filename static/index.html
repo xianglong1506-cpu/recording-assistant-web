@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>录音助手 · 智能语音纪要</title>
-<link rel="stylesheet" href="/static/styles.css?v=20261214-5" />
+<link rel="stylesheet" href="/static/styles.css?v=20261215-6" />
 </head>
 <body>
 <div class="app-shell" id="app-shell">
@@ -721,6 +721,10 @@
               <button type="button" class="mm-tool-btn primary" onclick="exportFile('mm')">导出 XMind</button>
             </div>
           </div>
+          <div id="mm-simplified-banner" class="mm-simplified-banner hidden">
+            <span id="mm-simplified-text">当前思维导图为简化版（结构化提取未完成），可重新生成完整导图。</span>
+            <button type="button" class="mm-tool-btn primary" onclick="runAiAnalyze('auto')">↻ 重新生成导图</button>
+          </div>
           <div class="mm-canvas-stage">
             <svg id="mindmap-svg" class="mindmap-svg"></svg>
           </div>
@@ -1038,7 +1042,18 @@
           </div>
           <div class="cfg-field">
             <label class="cfg-label" for="cfg-custom-prompt">全局自定义设计指令（可选）</label>
-            <textarea id="cfg-custom-prompt" class="cfg-input" rows="3" style="resize:vertical;min-height:76px;line-height:1.5;font-family:inherit;" placeholder="留空则严格按内置 v2.0 技能模版生成；填写后大模型将按你的想法调整纪要风格、关注维度与 HTML 排版（例如：偏高管一页纸风格、突出成本与风险对比表、采用深蓝商务主题）"></textarea>
+            <textarea id="cfg-custom-prompt" class="cfg-input" rows="3" style="resize:vertical;min-height:76px;line-height:1.5;font-family:inherit;" placeholder="留空则严格按内置 v2.0 技能模版生成；填写后将按你的侧重、模块顺序或配色主题调整纪要与报告（例如：待办优先、商务灰主题、突出成本与风险）"></textarea>
+          </div>
+          <div class="cfg-field">
+            <div class="cfg-label-row" style="margin-bottom:6px;">
+              <label class="cfg-label" for="cfg-glossary" style="margin:0;">专业词库（每行一个术语，用于转写校对）</label>
+              <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-secondary);cursor:pointer;">
+                <input type="checkbox" id="cfg-asr-proofread" checked />
+                <span>转写后智能校对</span>
+              </label>
+            </div>
+            <textarea id="cfg-glossary" class="cfg-input" rows="3" style="resize:vertical;min-height:72px;line-height:1.5;font-family:inherit;" placeholder="每行一个专业词汇，例如：&#10;九恒星&#10;浪潮&#10;SRM&#10;供电煤耗"></textarea>
+            <div style="font-size:11.5px;color:var(--text-muted);margin-top:4px;">开启后，云端分片转写结束会自动调用大模型做一遍标点与术语校对，并保留校对前原文供悬停对照。</div>
           </div>
           <div class="cfg-field" style="margin-bottom:0;padding-top:10px;border-top:1px solid var(--border-soft);">
             <div class="cfg-label-row" style="margin-bottom:4px;">
@@ -1049,7 +1064,7 @@
           </div>
           <div id="desktop-app-controls" class="cfg-field hidden" style="margin-top:12px;margin-bottom:0;padding-top:10px;border-top:1px solid var(--border-soft);">
             <div class="cfg-label-row" style="margin-bottom:4px;">
-              <label class="cfg-label"><span id="app-update-section-label">版本与数据目录</span> <span id="desktop-app-version" class="cfg-key-hint">v1.0.3</span></label>
+              <label class="cfg-label"><span id="app-update-section-label">版本与数据目录</span> <span id="desktop-app-version" class="cfg-key-hint">v1.0.4</span></label>
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                 <button type="button" class="cfg-quota-btn" id="btn-open-desktop-data-dir" onclick="openDesktopDataDir()">打开数据目录</button>
                 <button type="button" class="cfg-quota-btn" id="btn-safe-restart" onclick="restartLocalServer()">安全重启</button>
@@ -1202,7 +1217,7 @@
 
 <div id="ctx-menu" class="ctx-menu hidden" onclick="event.stopPropagation()"></div>
 <div class="toast" id="toast"></div>
-<script src="/static/app.js?v=20261214-5"></script>
+<script src="/static/app.js?v=20261215-6"></script>
 
 <div id="post-record-archetype-card" class="post-rec-arch-card hidden" role="dialog" aria-label="选择 HTML 报告模版">
   <div class="post-rec-arch-head">

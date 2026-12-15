@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import html
 import html as html_lib
 import io
 import json
@@ -58,12 +59,14 @@ except ImportError:
 # Paths & Environment
 # ---------------------------------------------------------------------------
 APP_NAME = "录音分析助手"
-APP_VERSION = "1.0.3"
+APP_VERSION = "1.0.4"
 BASE_DIR = Path(__file__).resolve().parent
 BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", BASE_DIR)) if getattr(sys, "frozen", False) else BASE_DIR
 STATIC_DIR = BUNDLE_DIR / "static"
 SKILLS_DIR = BUNDLE_DIR / "skills"
 ANALYSIS_SKILL_PATH = SKILLS_DIR / "meeting-recording-analysis" / "SKILL.md"
+SKILL_CARDS_DIR = SKILLS_DIR / "meeting-recording-analysis" / "cards"
+REPORT_SHELL_PATH = SKILLS_DIR / "meeting-recording-analysis" / "assets" / "report_shell.html"
 
 _env_data_dir = os.environ.get("WORKBENCH_DATA_DIR", "").strip()
 DATA_DIR = Path(_env_data_dir).expanduser().resolve() if _env_data_dir else (BASE_DIR / "data")
@@ -257,27 +260,67 @@ def _require_analysis_skill() -> str:
     return body
 
 
-def _skill_directive_block() -> str:
-    """Build the mandatory full SKILL.md directive injected into every LLM generation call."""
-    full_skill = _require_analysis_skill()
-    return (
-        "\n\n【强制技能执行协议（严禁绕过）】\n"
-        "你必须严格调用并完整遵循下方内置技能《meeting-recording-analysis v2.0》的全部规范执行本次生成任务，"
-        "包括但不限于：标题驱动 6 原型路由、三档时间戳锚点规则、实体原文可追溯（C2）、行动项完整度（C1）、"
-        "思维导图体量边界（C4）、HTML 零外链与无内嵌导图铁律（G1）及两级质检门禁（G0–G4 / C1–C6）。\n\n"
-        "【工作台内置技能规范全文（meeting-recording-analysis v2.0）】\n"
-        + full_skill
-    )
+_SKILL_CARD_GROUPS: Dict[str, List[str]] = {
+    "minutes": ["common_rules", "anchor_rules"],
+    "struct": ["common_rules", "anchor_rules", "mindmap_rules"],
+    "html_data": ["common_rules", "anchor_rules"],
+    "asr_proofread": [],
+}
+
+
+def _load_skill_card(name: str) -> str:
+    p = SKILL_CARDS_DIR / f"{name}.md"
+    if p.is_file():
+        try:
+            return p.read_text(encoding="utf-8").strip()
+        except Exception:
+            return ""
+    return ""
+
+
+def _skill_cards(step: str, archetype: str = "meeting") -> str:
+    """Build step-scoped concise skill rule cards (2-3KB instead of dumping full 17KB Agent SKILL.md)."""
+    arch_key = (archetype or "meeting").strip().lower()
+    if arch_key not in {a["key"] for a in ARCHETYPE_SPECS}:
+        arch_key = "meeting"
+    names = list(_SKILL_CARD_GROUPS.get(step, ["common_rules", "anchor_rules"]))
+    if step in ("minutes", "struct", "html_data"):
+        names.append(f"archetype_{arch_key}")
+    blocks: List[str] = []
+    for nm in names:
+        txt = _load_skill_card(nm)
+        if txt:
+            blocks.append(txt)
+    if blocks:
+        return (
+            "\n\n【工作台技能规则卡（meeting-recording-analysis v2.0 · 按步骤精准注入）】\n"
+            + "\n\n---\n\n".join(blocks)
+        )
+    # Fallback: if cards dir is missing, extract core rules from SKILL.md without Agent-only sections
+    full_skill = load_analysis_skill()
+    if not full_skill:
+        return ""
+    return "\n\n【工作台技能规范（精简回退）】\n" + full_skill[:3600]
+
+
+def _skill_directive_block(step: str = "minutes", archetype: str = "meeting") -> str:
+    """Backward-compatible wrapper returning step-scoped skill rule cards."""
+    return _skill_cards(step=step, archetype=archetype)
 
 
 def get_skill_metadata() -> Dict[str, Any]:
     exists = ANALYSIS_SKILL_PATH.is_file()
     size = ANALYSIS_SKILL_PATH.stat().st_size if exists else 0
     schema_ok = (SKILLS_DIR / "meeting-recording-analysis" / "assets" / "meeting.schema.json").is_file()
+    cards = sorted(p.stem for p in SKILL_CARDS_DIR.glob("*.md")) if SKILL_CARDS_DIR.is_dir() else []
     return {
         "installed": exists,
         "version": "2.0",
         "schema_installed": schema_ok,
+        "cards_installed": len(cards) >= 9,
+        "cards_count": len(cards),
+        "cards": cards,
+        "report_shell_installed": REPORT_SHELL_PATH.is_file(),
         "name": "meeting-recording-analysis",
         "path": str(ANALYSIS_SKILL_PATH),
         "size": size,
@@ -1054,6 +1097,13 @@ def _mask_profile(p: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+DEFAULT_GLOSSARY: List[str] = [
+    "九恒星", "浪潮", "SRM", "用友U8", "供电煤耗", "厂用电率",
+    "标煤单价", "利用小时数", "财务共享", "吉利百矿", "银企直联",
+    "预付账款", "应付账款",
+]
+
+
 def load_config() -> Dict[str, Any]:
     default_cfg: Dict[str, Any] = {
         "provider": "zhipu",
@@ -1063,6 +1113,8 @@ def load_config() -> Dict[str, Any]:
         "whisper_model": "large-v3-turbo",
         "language": "zh",
         "custom_prompt": "",
+        "glossary": list(DEFAULT_GLOSSARY),
+        "asr_proofread": True,
         "model_profiles": [],
         "active_profile_id": "",
     }
@@ -1681,6 +1733,7 @@ def call_llm(
     temperature: float = 0.25,
     max_tokens: Optional[int] = None,
     json_mode: bool = False,
+    reasoning_effort: Optional[str] = None,
 ) -> str:
     cfg = cfg or load_config()
     api_key = (cfg.get("api_key") or "").strip()
@@ -1701,12 +1754,14 @@ def call_llm(
         ml = (m_name or "").strip().lower()
         return any(k in ml for k in ("glm-5", "glm-4.7", "glm-4.6", "glm-4.5", "glm-z1", "deepseek-r1", "reasoner", "qwq", "o1", "o3"))
 
+    is_reason = _is_reasoning_model(model)
     eff_max_tokens = int(max_tokens) if max_tokens else None
-    if _is_reasoning_model(model):
+    if is_reason:
         eff_max_tokens = max(eff_max_tokens or 0, 16384)
-    req_timeout = 300 if _is_reasoning_model(model) else 180
+    req_timeout = 300 if is_reason else 180
+    use_effort = (reasoning_effort or "").strip().lower() if (is_reason and reasoning_effort) else ""
 
-    def _do_request(use_json_mode: bool) -> str:
+    def _do_request(use_json_mode: bool, effort_val: str) -> str:
         payload: Dict[str, Any] = {
             "model": model,
             "messages": messages,
@@ -1716,6 +1771,8 @@ def call_llm(
             payload["max_tokens"] = eff_max_tokens
         if use_json_mode:
             payload["response_format"] = {"type": "json_object"}
+        if effort_val:
+            payload["reasoning_effort"] = effort_val
 
         req = urllib.request.Request(
             url,
@@ -1743,16 +1800,16 @@ def call_llm(
         content = str(msg.get("content") or "").strip()
         reasoning = str(msg.get("reasoning_content") or "").strip()
         if not content:
+            print(
+                f"[call_llm] empty content (model={model}, json_mode={use_json_mode}, finish_reason={finish_reason}, reasoning_len={len(reasoning)})",
+                file=sys.stderr,
+                flush=True,
+            )
+            if finish_reason == "length":
+                raise RuntimeError("模型思考过程耗尽输出长度，未输出正文（正在重试或请切换模型）")
             if use_json_mode:
-                print(
-                    f"[call_llm] empty content in json_mode (model={model}, finish_reason={finish_reason}, reasoning_len={len(reasoning)})",
-                    file=sys.stderr,
-                    flush=True,
-                )
-                if finish_reason == "length":
-                    raise RuntimeError("模型思考过程耗尽输出长度，未输出正文（正在重试或请切换模型）")
                 raise RuntimeError("模型仅返回思考过程，未输出正式 JSON 正文")
-            content = reasoning
+            raise RuntimeError("模型仅返回思考过程，未输出正式正文")
         cleaned = _strip_think_tags(content)
         if not cleaned:
             raise RuntimeError("模型未返回有效文本内容")
@@ -1764,12 +1821,18 @@ def call_llm(
         return any(tag in body_txt for tag in ("\"1302\"", "\"1305\"", "1302", "1305", "rate_limit", "overloaded"))
 
     use_json = json_mode
+    cur_effort = use_effort
     retry_delays = (2.0, 4.0, 8.0)
     for attempt in range(len(retry_delays) + 1):
         try:
-            return _do_request(use_json)
+            return _do_request(use_json, cur_effort)
         except urllib.error.HTTPError as e:
             err_body = e.read().decode("utf-8", errors="ignore")
+            # Auto-drop reasoning_effort if provider/model rejects it (never block)
+            if cur_effort and e.code in (400, 422):
+                print(f"[call_llm] dropping unsupported reasoning_effort={cur_effort}: {err_body[:160]}", file=sys.stderr, flush=True)
+                cur_effort = ""
+                continue
             # Some OpenAI-compatible providers/models reject response_format; retry without it
             if use_json and e.code in (400, 422):
                 use_json = False
@@ -1794,7 +1857,7 @@ def call_llm_stream(
     cfg: Optional[Dict[str, Any]] = None,
     temperature: float = 0.25,
     max_tokens: Optional[int] = None,
-    disable_thinking: bool = False,
+    reasoning_effort: Optional[str] = None,
 ) -> Iterator[str]:
     """Stream text deltas from an OpenAI-compatible chat/completions endpoint."""
     cfg = cfg or load_config()
@@ -1822,7 +1885,9 @@ def call_llm_stream(
     _ml = (model or "").strip().lower()
     _is_reason = any(k in _ml for k in ("glm-5", "glm-4.7", "glm-4.6", "glm-4.5", "glm-z1", "deepseek-r1", "reasoner", "qwq", "o1", "o3"))
     if _is_reason:
-        payload["max_tokens"] = max(int(max_tokens or 0), 20480)
+        payload["max_tokens"] = max(int(max_tokens or 0), 24576)
+        if reasoning_effort and str(reasoning_effort).strip():
+            payload["reasoning_effort"] = str(reasoning_effort).strip().lower()
     elif max_tokens:
         payload["max_tokens"] = int(max_tokens)
 
@@ -1835,6 +1900,7 @@ def call_llm_stream(
     resp = None
     attempt = 0
     downgraded_stream_opts = False
+    downgraded_effort = False
     while True:
         try:
             req = urllib.request.Request(
@@ -1847,6 +1913,11 @@ def call_llm_stream(
             break
         except urllib.error.HTTPError as e:
             err_body = e.read().decode("utf-8", errors="ignore")
+            if not downgraded_effort and "reasoning_effort" in payload and e.code in (400, 422):
+                print(f"[call_llm_stream] dropping unsupported reasoning_effort: {err_body[:160]}", file=sys.stderr, flush=True)
+                payload.pop("reasoning_effort", None)
+                downgraded_effort = True
+                continue
             if not downgraded_stream_opts and "stream_options" in payload and e.code in (400, 422):
                 payload.pop("stream_options", None)
                 downgraded_stream_opts = True
@@ -1873,6 +1944,8 @@ def call_llm_stream(
     usage_recorded = False
     prompt_chars = sum(len(str(m.get("content") or "")) for m in messages)
     out_chars = 0
+    reasoning_chars = 0
+    last_finish_reason = ""
     try:
         for raw_line in resp:
             line = raw_line.decode("utf-8", errors="ignore").strip()
@@ -1898,7 +1971,13 @@ def call_llm_stream(
             choices = chunk_obj.get("choices") or []
             if not choices or not isinstance(choices[0], dict):
                 continue
+            fr = choices[0].get("finish_reason")
+            if fr:
+                last_finish_reason = str(fr)
             delta = choices[0].get("delta") or {}
+            rc = delta.get("reasoning_content")
+            if rc:
+                reasoning_chars += len(str(rc))
             piece = delta.get("content")
             if piece is None:
                 continue
@@ -1936,6 +2015,15 @@ def call_llm_stream(
                 yield "".join(out_buf)
         if not in_think and pending:
             yield pending
+        if out_chars == 0:
+            print(
+                f"[call_llm_stream] empty content (model={model}, finish_reason={last_finish_reason}, reasoning_chars={reasoning_chars})",
+                file=sys.stderr,
+                flush=True,
+            )
+            if reasoning_chars > 0 or last_finish_reason == "length":
+                raise RuntimeError("模型思考过程耗尽输出额度，未输出正文")
+            raise RuntimeError("模型未返回有效正文内容")
     finally:
         if not usage_recorded and out_chars > 0:
             est_pt = max(1, int(prompt_chars * 0.7))
@@ -2276,198 +2364,313 @@ def generate_offline_fallback_analysis(
     }
 
 
-def run_ai_analysis(meeting: Dict[str, Any], template_key: str = "efficient", custom_prompt: str = "") -> Dict[str, Any]:
-    cfg = load_config()
-    cats = load_categories()
+_REPORT_DATA_SCHEMA_HINTS: Dict[str, str] = {
+    "meeting": (
+        '"report_data": {'
+        '"decisions":[{"title":"决议标题","detail":"具体内容","owner":"拍板/负责方","anchor":"锚点"}],'
+        '"blockers":[{"title":"阻塞/风险","impact":"影响","owner":"协调人","severity":"高/中/低","anchor":"锚点"}],'
+        '"checkpoints":[{"milestone":"检查点","date":"时间或待定","criteria":"验收标准"}],'
+        '"open_questions":[{"topic":"待确认事项","detail":"说明"}]}'
+    ),
+    "training": (
+        '"report_data": {'
+        '"prerequisites":[{"item":"前置条件/权限","detail":"具体说明"}],'
+        '"sop_steps":[{"step_no":1,"title":"步骤标题","action":"具体操作说明","system":"系统/模块","check":"核对要点","anchor":"锚点"}],'
+        '"pitfalls":[{"title":"易错点","cause":"常见错误","fix":"避坑做法","anchor":"锚点"}],'
+        '"qa":[{"q":"现场提问","a":"解答要点","anchor":"锚点"}],'
+        '"open_questions":[{"topic":"待确认事项","detail":"说明"}]}'
+    ),
+    "review": (
+        '"report_data": {'
+        '"verdict":{"status":"通过|有条件通过|退回修改|待定","summary":"一句结论摘要","anchor":"锚点"},'
+        '"options":[{"name":"方案名称","pros":"优势","cons":"劣势/风险","cost_time":"成本/周期","recommended":true}],'
+        '"disputes":[{"topic":"分歧点","views":"各方观点","resolution":"裁决或待定","anchor":"锚点"}],'
+        '"conditions":[{"item":"放行前置条件","owner":"责任人或待定","deadline":"时间或待定"}],'
+        '"open_questions":[{"topic":"待确认事项","detail":"说明"}]}'
+    ),
+    "comm": (
+        '"report_data": {'
+        '"consensus":[{"point":"共识要点","detail":"展开说明","anchor":"锚点"}],'
+        '"calibrations":[{"topic":"校准主题","before":"原有现状/认知","after":"调整后目标/做法","anchor":"锚点"}],'
+        '"roadmap":[{"phase":"阶段名","goal":"阶段目标","actions":["关键动作1","关键动作2"]}],'
+        '"open_questions":[{"topic":"待确认事项","detail":"说明"}]}'
+    ),
+    "workpaper": (
+        '"report_data": {'
+        '"scope":"适用范围与核心原则简述",'
+        '"rules":[{"category":"分类/科目","rule":"口径/规则名","condition":"适用条件","handling":"处理方式/映射值","anchor":"锚点"}],'
+        '"exceptions":[{"scene":"例外场景","handling":"特殊处理方式","anchor":"锚点"}],'
+        '"checklist":[{"item":"待核对事项","owner":"核对人或待定","status":"待核对"}],'
+        '"open_questions":[{"topic":"待确认事项","detail":"说明"}]}'
+    ),
+    "survey": (
+        '"report_data": {'
+        '"open_questions":[{"topic":"待确认事项","detail":"说明"}]}'
+    ),
+}
 
+
+def _resolve_minutes_template(meeting: Dict[str, Any], requested_key: str = "") -> tuple[Dict[str, Any], str, Dict[str, str]]:
+    """Resolve archetype + minutes template key. Empty/'auto' routes by title to 6 archetypes."""
+    current_title = (meeting.get("title") or "").strip()
+    arch = detect_meeting_archetype(current_title, meeting.get("category", ""), meeting.get("segments"))
+    req = (requested_key or "").strip().lower()
+    if not req or req == "auto":
+        tpl_key = arch["key"]
+    elif req in ARCHETYPE_BY_KEY:
+        arch = dict(ARCHETYPE_BY_KEY[req])
+        arch["route_reason"] = f"用户手动指定「{arch['name']}」原型"
+        tpl_key = req
+    elif req in TEMPLATES:
+        tpl_key = req
+    else:
+        tpl_key = arch["key"]
+    tpl = TEMPLATES.get(tpl_key, TEMPLATES[arch["key"]])
+    return arch, tpl_key, tpl
+
+
+def _mindmap_from_markdown(summary_md: str, fallback_title: str) -> Dict[str, Any]:
+    """Mechanical fallback mindmap builder from Markdown headings and bullets (guarantees 3-5 L1 branches when possible)."""
+    root_title = (fallback_title or "会议纪要").strip()
+    sections: List[Dict[str, Any]] = []
+    cur: Optional[Dict[str, Any]] = None
+    for raw_line in (summary_md or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        m_h2 = re.match(r"^#{1,2}\s+(.+)$", line)
+        if m_h2:
+            t = re.sub(r"[*_`#]+", "", m_h2.group(1)).strip()[:48]
+            if t:
+                cur = {"title": t, "children": []}
+                sections.append(cur)
+            continue
+        m_h3 = re.match(r"^#{3,4}\s+(.+)$", line)
+        if m_h3:
+            t = re.sub(r"[*_`#]+", "", m_h3.group(1)).strip()[:48]
+            if t:
+                if cur is None:
+                    cur = {"title": "核心要点", "children": []}
+                    sections.append(cur)
+                cur["children"].append({"title": t, "children": []})
+            continue
+        m_li = re.match(r"^(?:[-*+]|\d+[.)、])\s+(.+)$", line)
+        if m_li:
+            t = re.sub(r"[*_`]+", "", m_li.group(1)).strip()
+            t = re.split(r"[。；\n]", t)[0].strip()[:44]
+            if t:
+                if cur is None:
+                    cur = {"title": "核心要点", "children": []}
+                    sections.append(cur)
+                if cur["children"] and len(cur["children"][-1]["children"]) < 5:
+                    cur["children"][-1]["children"].append({"title": t, "children": []})
+                elif len(cur["children"]) < 8:
+                    cur["children"].append({"title": t, "children": []})
+    if not sections:
+        sections = [{"title": "核心纪要（可点击重新生成完善导图）", "children": []}]
+    return _trim_mindmap_v2({"title": root_title, "children": sections[:5]})
+
+
+def _build_minutes_messages(
+    meeting: Dict[str, Any],
+    arch: Dict[str, Any],
+    tpl: Dict[str, str],
+    src_type: str,
+    effective_custom: str,
+    transcript_text: str,
+) -> List[Dict[str, str]]:
+    policy = _anchor_policy(src_type)
+    has_time_axis = src_type != "plain_text"
+    anchor_rule = (
+        f"锚点等级：{policy['tier']}（来源 {src_type}）。关键结论、痛点与拍板决议必须在句尾标注 {policy['format']} 以便溯源。"
+        if has_time_axis
+        else "锚点等级：无轴（plain_text）。严禁在纪要中出现任何 [MM:SS] 或 ≈[MM:SS] 时间戳，统一用「段 N」引用原文。"
+    )
+    sys_content = (
+        "你是一位资深的中文企业会议纪要与管理咨询分析专家。请直接输出结构清晰、信息高密度的 Markdown 纪要（无需 JSON，直接输出 Markdown 正文）。\n"
+        + anchor_rule
+        + _skill_cards("minutes", arch["key"])
+    )
+    if effective_custom:
+        sys_content += "\n\n【用户自定义优先说明】在遵守不编造实体与诚实时间轴底线的前提下，优先按用户自定义要求调整章节结构、侧重点与语气。"
+    custom_block = (
+        f"\n【用户自定义设计要求】\n{effective_custom}\n"
+        if effective_custom
+        else ""
+    )
+    return [
+        {"role": "system", "content": sys_content},
+        {
+            "role": "user",
+            "content": (
+                f"【标题】{meeting.get('title', '')}\n"
+                f"【v2.0 原型路由】{arch['key']}（{arch['name']}；依据：{arch.get('route_reason', '')}）\n"
+                f"【纪要重点】{arch['minutes_focus']}\n"
+                f"【模板要求：{tpl['name']}】\n{tpl['prompt']}{custom_block}\n\n"
+                f"【资料与补充笔记】\n{transcript_text}"
+            ),
+        },
+    ]
+
+
+def _extract_structured_data(
+    meeting: Dict[str, Any],
+    summary_md: str,
+    arch: Dict[str, Any],
+    src_type: str,
+    cfg: Dict[str, Any],
+) -> tuple[Dict[str, Any], str, str]:
+    """Step 2 of unified pipeline: extract abstract, tags, chapters, action_items, mindmap, and archetype report_data from summary + transcript."""
+    cats = load_categories()
     current_title = (meeting.get("title") or "").strip()
     title_is_filename = bool(meeting.get("title_is_filename"))
-    arch = detect_meeting_archetype(current_title, meeting.get("category", ""), meeting.get("segments"))
-    effective_tpl_key = template_key if template_key in TEMPLATES else arch["key"]
-    tpl = TEMPLATES.get(effective_tpl_key, TEMPLATES[arch["key"]])
+    policy = _anchor_policy(src_type)
+    has_time_axis = src_type != "plain_text"
+    transcript_excerpt = build_transcript_text(meeting, max_chars=24000, include_notes=True)
+    chapter_rule = (
+        "按讨论演进划分 3–6 个章节；start 填该章节在逐字稿中对应的真实起始秒数（数字）"
+        if has_time_axis
+        else "无时间轴模式，划分 2–4 个章节，所有 start 严格填 0"
+    )
+    title_rule = (
+        f"当前标题由用户命名（{current_title}），suggested_title 逐字保留"
+        if (current_title and not title_is_filename)
+        else "简洁精准的会议标题（12–24字，体现会议类型关键词）"
+    )
+    report_hint = _REPORT_DATA_SCHEMA_HINTS.get(arch["key"], _REPORT_DATA_SCHEMA_HINTS["meeting"])
+    sys_content = (
+        "你是中文企业会议结构化信息提取专家。请综合【会议纪要】与【逐字稿节选】，只输出一个严格合法的 JSON 对象（不要输出解释文字或多余文本）。\n"
+        "字符串值内部如需引号统一用中文直角引号「」，严禁未转义英文双引号。\n"
+        + _skill_cards("struct", arch["key"])
+    )
+    user_content = (
+        f"【标题】{current_title or '未命名'}（{title_rule}）\n"
+        f"【会议原型】{arch['key']}（{arch['name']}）\n"
+        f"【锚点格式】{policy['tier']}：{policy['format']}\n"
+        f"【可选会议种类】{', '.join(cats)}\n"
+        f"【章节要求】{chapter_rule}\n"
+        f"【思维导图推荐一级骨架（3–5 个一级分支）】{arch['mindmap_skeleton']}\n\n"
+        "【严格按以下 JSON 结构返回】\n"
+        "{\n"
+        '  "suggested_title": "会议标题",\n'
+        '  "category": "从可选会议种类中选一个",\n'
+        '  "tags": ["标签1", "标签2", "标签3"],\n'
+        '  "abstract": "80-140字精华摘要",\n'
+        '  "chapters": [{"title": "章节名", "start": 0}],\n'
+        '  "action_items": [{"task": "具体行动项", "owner": "负责人或待定", "deadline": "截止时间或待定", "priority": "高/中/低", "done": false}],\n'
+        '  "mindmap": {"title": "中心主题", "children": [{"title": "一级分支1", "children": [{"title": "二级要点", "children": [{"title": "细节"}]}]}]},\n'
+        f"  {report_hint}\n"
+        "}\n\n"
+        f"【会议纪要】\n{(summary_md or '')[:16000]}\n\n"
+        f"【逐字稿与补充笔记（节选）】\n{transcript_excerpt}"
+    )
+
+    parsed: Optional[Dict[str, Any]] = None
+    last_err = ""
+    for attempt in range(2):
+        try:
+            raw = call_llm(
+                [
+                    {"role": "system", "content": sys_content},
+                    {"role": "user", "content": user_content if attempt == 0 else user_content[:26000]},
+                ],
+                cfg=cfg,
+                temperature=0.15 if attempt == 0 else 0.08,
+                max_tokens=16384,
+                json_mode=(attempt == 0),
+                reasoning_effort="low",
+            )
+            parsed = _extract_json_block(raw)
+            if isinstance(parsed, dict):
+                break
+        except Exception as exc:
+            last_err = str(exc)
+            print(f"[_extract_structured_data] attempt {attempt + 1} failed: {exc}", file=sys.stderr, flush=True)
+
+    if isinstance(parsed, dict):
+        norm = _normalize_analysis(parsed, meeting)
+        mm = norm.get("mindmap") or {}
+        if len(mm.get("children") or []) < 2 and summary_md:
+            norm["mindmap"] = _mindmap_from_markdown(summary_md, current_title)
+            mindmap_mode = "simplified"
+            struct_err = "模型返回导图分支不足，已按纪要标题生成简化版导图"
+        else:
+            mindmap_mode = "ai"
+            struct_err = ""
+        if isinstance(parsed.get("report_data"), dict):
+            norm["report_data"] = parsed["report_data"]
+        else:
+            norm["report_data"] = {}
+        return norm, mindmap_mode, struct_err
+
+    # Mechanical fallback: never silently drop error
+    plain_abs = re.sub(r"[#*`>\-]+", "", summary_md or "")
+    plain_abs = re.sub(r"\s+", " ", plain_abs).strip()[:140]
+    fallback_norm = {
+        "suggested_title": current_title if (current_title and not title_is_filename) else "",
+        "category": meeting.get("category") or arch["category_hint"],
+        "tags": [],
+        "abstract": plain_abs,
+        "chapters": [],
+        "summary_markdown": summary_md,
+        "action_items": [],
+        "mindmap": _mindmap_from_markdown(summary_md, current_title),
+        "report_data": {},
+    }
+    return fallback_norm, "simplified", (last_err or "结构化提取失败")[:200]
+
+
+def run_ai_analysis(meeting: Dict[str, Any], template_key: str = "auto", custom_prompt: str = "") -> Dict[str, Any]:
+    cfg = load_config()
+    arch, effective_tpl_key, tpl = _resolve_minutes_template(meeting, template_key)
     effective_custom = (custom_prompt or "").strip() or (cfg.get("custom_prompt") or "").strip()
+    src_type = _resolve_transcript_source(meeting)
 
     if not _has_llm_configured(cfg):
         res = generate_offline_fallback_analysis(meeting, effective_tpl_key)
         res["archetype"] = arch["key"]
         res["archetype_reason"] = arch.get("route_reason", "")
-        res["transcript_source"] = _resolve_transcript_source(meeting)
+        res["transcript_source"] = src_type
+        res["active_template"] = effective_tpl_key
+        res["mindmap_mode"] = "simplified"
+        res["report_data"] = {}
         return res
 
-    transcript_text = build_transcript_text(meeting, include_notes=True)
+    transcript_text = build_transcript_text(meeting, max_chars=90000, include_notes=True)
     if not transcript_text:
         raise ValueError("当前记录暂无可供分析的转写、文档或笔记内容，请先完成转写或补充内容后再试")
 
-    src_type = _resolve_transcript_source(meeting)
-    policy = _anchor_policy(src_type)
-    has_time_axis = src_type != "plain_text"
-    source_label = "会议逐字稿与补充笔记" if meeting.get("segments") else "文档内容与补充笔记"
-    chapter_rule = (
-        "按讨论演进划分 3-6 个章节；start 必须填该章节在逐字稿中对应的真实起始秒数（落在某个段落的起止秒数内）"
-        if has_time_axis
-        else "本次为无时间轴模式（plain_text），按内容结构划分 2-4 个章节，所有 start 必须严格填 0"
-    )
-    anchor_rule = (
-        f"锚点等级：{policy['tier']}（来源 {src_type}）。纪要核心结论/痛点/决议与思维导图关键节点必须使用 {policy['format']} 标注来源；"
-        if has_time_axis
-        else "锚点等级：无轴（plain_text）。严禁在纪要、导图或摘要中出现任何 [MM:SS] 或 ≈[MM:SS] 时间戳，统一用「段 N」引用原文；"
-    )
-
-    skill_block = _skill_directive_block()
-
-    sys_prompt = (
-        "你是一位资深的中文企业会议纪要与管理咨询分析专家。请严格遵循工作台内置的「meeting-recording-analysis v2.0」技能规范："
-        "1. 绝对禁止编造或猜测原文未提及的金额、日期、责任人姓名、科目编码或操作步骤，不确定项一律写入纪要「待确认清单」；"
-        "2. 行动项（action_items）中 owner 和 deadline 必须为具体值或显式填「待定」，禁止留空；"
-        "3. " + anchor_rule + "\n"
-        "4. 思维导图（mindmap）必须为嵌套树状 JSON：深度 <= 4 层，一级分支 3–5 个，叶节点总数 <= 60；"
-        "5. 只输出合法的 JSON 对象，不要包含额外解释文字。"
-    )
-    if effective_custom:
-        sys_prompt += "\n6. 若用户提供了【用户自定义设计要求】，在严格遵守上述 1–4 项安全底线的前提下，优先按用户自定义要求调整纪要结构、章节、语气与侧重点；未提供时严格按内置 v2.0 模版生成。"
-    sys_prompt += skill_block
-
-    title_rule = (
-        f"当前标题由用户手工命名（{current_title}），请在 suggested_title 中逐字原样保留，严禁改写。"
-        if (current_title and not title_is_filename)
-        else "简洁精准的会议标题（12-24字，体现会议类型关键词）"
-    )
-    custom_block = (
-        f"\n【用户自定义设计要求（在遵守上述底线的前提下优先满足）】\n{effective_custom}\n"
-        if effective_custom
-        else ""
-    )
-    user_prompt = f"""请分析以下{source_label}，并严格按 JSON 格式返回：
-
-【v2.0 标题驱动路由识别结果】
-- 当前标题：{current_title or '未命名'}
-- 匹配会议原型：{arch['key']}（{arch['name']}，建议分类：{arch['category_hint']}）
-- 路由依据：{arch.get('route_reason', '')}
-- 纪要提炼重点：{arch['minutes_focus']}
-- 思维导图（mindmap）推荐一级骨架：{arch['mindmap_skeleton']}
-- 标题要求：{title_rule}
-- 锚点要求：{anchor_rule}
-
-【模板要求：{tpl['name']}】
-{tpl['prompt']}{custom_block}
-
-【可选会议种类（请从中选最匹配的一个）】
-{', '.join(cats)}
-
-【章节划分要求】
-{chapter_rule}
-
-【返回 JSON 结构】
-{{
-  "suggested_title": "简洁精准的会议标题（若用户已命名则逐字保留）",
-  "category": "从上述可选会议种类中选一个",
-  "tags": ["标签1", "标签2", "标签3"],
-  "abstract": "80-150字的精华摘要，适合展示在首页卡片",
-  "chapters": [
-    {{"title": "开场与背景说明", "start": 0}}
-  ],
-  "summary_markdown": "按【{tpl['name']}】生成的完整 Markdown 纪要（含 ## 标题、列表、加粗重点与「待确认清单」）",
-  "action_items": [
-    {{"task": "具体行动项", "owner": "负责人（未提及填待定）", "deadline": "截止时间（未提及填待定）", "priority": "高/中/低"}}
-  ],
-  "mindmap": {{
-    "title": "中心主题",
-    "children": [
-      {{
-        "title": "一级分支1",
-        "children": [
-          {{"title": "二级要点1", "children": [{{"title": "细节"}}]}}
-        ]
-      }}
-    ]
-  }}
-}}
-
-【{source_label}】
-{transcript_text}
-"""
-    sys_prompt += "\n7. 字符串值内部如需引号请统一使用中文直角引号「」，严禁出现未转义的英文双引号，确保输出完整合法的 JSON 对象。"
-
-    def _rescue_markdown_as_analysis(md_text: str) -> Optional[Dict[str, Any]]:
-        txt = _strip_think_tags(md_text).strip()
-        if len(txt) < 30:
-            return None
-        # Only rescue if it looks like structured Markdown (not a broken JSON blob)
-        if txt.lstrip().startswith("{") or not re.search(r"(?m)^(?:#{1,3}\s+|[-*]\s+|\d+\.\s+)", txt):
-            return None
-        headings = [m.group(1).strip() for m in re.finditer(r"(?m)^#{1,3}\s+(.+)$", txt)][:8]
-        plain_abs = re.sub(r"[#*`>\-]+", "", txt)
-        plain_abs = re.sub(r"\s+", " ", plain_abs).strip()[:140]
-        return {
-            "suggested_title": current_title if (current_title and not title_is_filename) else "",
-            "category": meeting.get("category") or arch["category_hint"],
-            "tags": [],
-            "abstract": plain_abs,
-            "chapters": [{"title": h, "start": 0} for h in headings[:6]],
-            "summary_markdown": txt,
-            "action_items": [],
-            "mindmap": {
-                "title": current_title or "会议纪要",
-                "children": [{"title": h, "children": []} for h in headings[:5]],
-            },
-        }
-
-    parsed: Optional[Dict[str, Any]] = None
-    last_raw = ""
-    last_err: Optional[Exception] = None
-
-    # Attempt 1: Full v2.0 SKILL prompt with json_mode=True
-    try:
-        last_raw = call_llm(
-            [
-                {"role": "system", "content": sys_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-            cfg=cfg,
-            max_tokens=8192,
-            json_mode=True,
-        )
-        parsed = _extract_json_block(last_raw)
-    except Exception as e1:
-        last_err = e1
-        print(f"[run_ai_analysis] attempt 1 failed: {e1}", file=sys.stderr, flush=True)
-
-    # Attempt 2: Streamlined prompt without response_format (more reliable for Flash reasoning models)
-    if parsed is None:
-        retry_sys = (
-            "你是中文企业会议纪要分析专家。只输出一个严格合法的 JSON 对象（用 ```json ... ``` 包裹），不要输出任何额外说明。"
-            "绝对禁止编造原文未提及的金额、日期、人名或步骤；不确定项写入待确认清单；"
-            "action_items 中 owner 和 deadline 禁止留空（未提及填待定）；"
-            "mindmap 深度 <= 4 层、叶节点 <= 60；字符串内统一用中文引号「」，严禁未转义英文双引号。\n"
-            + anchor_rule
-        )
+    # Step 1: Generate high-density Markdown minutes (never stuff Markdown inside JSON)
+    md_messages = _build_minutes_messages(meeting, arch, tpl, src_type, effective_custom, transcript_text)
+    summary_md = ""
+    last_md_err: Optional[Exception] = None
+    for effort in (None, "low"):
         try:
-            last_raw = call_llm(
-                [
-                    {"role": "system", "content": retry_sys},
-                    {"role": "user", "content": user_prompt},
-                ],
+            summary_md = call_llm(
+                md_messages,
                 cfg=cfg,
-                temperature=0.1,
+                temperature=0.25,
                 max_tokens=8192,
                 json_mode=False,
-            )
-            parsed = _extract_json_block(last_raw)
-        except Exception as e2:
-            last_err = e2
-            print(f"[run_ai_analysis] attempt 2 failed: {e2}", file=sys.stderr, flush=True)
-            rescued = _rescue_markdown_as_analysis(last_raw)
-            if rescued is not None:
-                print("[run_ai_analysis] rescued structured Markdown output as analysis", file=sys.stderr, flush=True)
-                parsed = rescued
+                reasoning_effort=effort,
+            ).strip()
+            if summary_md:
+                break
+        except Exception as e_md:
+            last_md_err = e_md
+            print(f"[run_ai_analysis] minutes step failed (effort={effort}): {e_md}", file=sys.stderr, flush=True)
+    if not summary_md:
+        raise last_md_err or ValueError("模型未返回有效纪要内容，请点击「重新生成」重试或切换模型")
 
-    if parsed is None:
-        raise last_err or ValueError("模型返回的 JSON 格式解析失败，请点击「重新生成」重试或切换模型")
-
-    norm = _normalize_analysis(parsed, meeting)
+    # Step 2: Extract structured JSON (abstract, tags, chapters, actions, mindmap, report_data)
+    norm, mindmap_mode, struct_err = _extract_structured_data(meeting, summary_md, arch, src_type, cfg)
+    norm["summary_markdown"] = summary_md
     norm["archetype"] = arch["key"]
     norm["archetype_reason"] = arch.get("route_reason", "")
     norm["transcript_source"] = src_type
+    norm["active_template"] = effective_tpl_key
+    norm["mindmap_mode"] = mindmap_mode
+    norm["struct_error"] = struct_err
     return norm
 
 
@@ -2520,6 +2723,13 @@ def _finalize_meeting_full_suite(
     latest["abstract"] = analysis.get("abstract", "")
     latest["chapters"] = analysis.get("chapters", [])
     latest["mindmap"] = analysis.get("mindmap", {"title": latest.get("title", ""), "children": []})
+    latest["mindmap_mode"] = analysis.get("mindmap_mode", "ai")
+    if analysis.get("struct_error"):
+        latest["struct_error"] = analysis["struct_error"]
+    else:
+        latest.pop("struct_error", None)
+    if isinstance(analysis.get("report_data"), dict):
+        latest["report_data"] = analysis["report_data"]
     latest["action_items"] = analysis.get("action_items", [])
     latest.setdefault("summaries", {})[tpl_key] = analysis.get("summary_markdown", "")
     latest["active_template"] = tpl_key
@@ -2556,9 +2766,10 @@ def _finalize_meeting_full_suite(
         pass
     if auto_analyze and _has_llm_configured():
         try:
-            report_html, arch = generate_ai_html_report(latest, tpl_key)
+            report_html, arch, gen_mode = generate_ai_html_report(latest, tpl_key)
             report_name = f"{safe_title}-{arch['report_suffix']}.html"
-            gen_mode = "ai-skill"
+            if gen_mode.startswith("template-fallback:"):
+                gen_mode = "template"
         except Exception as html_err:
             print(f"[auto-html warn] {html_err}", file=sys.stderr, flush=True)
             report_html = _extract_html_document(_build_static_fallback_html(latest, tpl_key), transcript_source=src_type)
@@ -2665,77 +2876,251 @@ def _transcribe_wav_chunk_cloud(asr_cfg: Dict[str, str], chunk_path: Path) -> st
     return ""
 
 
+def _plan_chunk_windows(
+    duration: float,
+    silence_points: List[float],
+    min_sec: float = 20.0,
+    target_sec: float = 25.0,
+    max_sec: float = 30.0,
+) -> List[tuple[float, float]]:
+    """Plan silence-aligned audio windows (20-30s) so sentences are not cut mid-word."""
+    dur = max(0.0, float(duration or 0.0))
+    if dur <= 0.1:
+        return []
+    if dur <= max_sec + 4.0:
+        return [(0.0, round(dur, 2))]
+    pts = sorted(float(p) for p in (silence_points or []) if 0.0 < float(p) < dur)
+    windows: List[tuple[float, float]] = []
+    cur = 0.0
+    while cur < dur - 0.2:
+        rem = dur - cur
+        if rem <= max_sec + 4.0:
+            windows.append((round(cur, 2), round(dur, 2)))
+            break
+        lo = cur + min_sec
+        hi = min(dur, cur + max_sec)
+        cands = [p for p in pts if lo <= p <= hi]
+        if cands:
+            cut = min(cands, key=lambda p: abs(p - (cur + target_sec)))
+        else:
+            cut = hi
+        if dur - cut < 6.0:
+            windows.append((round(cur, 2), round(dur, 2)))
+            break
+        windows.append((round(cur, 2), round(cut, 2)))
+        cur = cut
+    return windows
+
+
+def _detect_silence_midpoints(wav_path: Path) -> List[float]:
+    """Run ffmpeg silencedetect and return midpoints of detected silences."""
+    try:
+        proc = subprocess.run(
+            [
+                FFMPEG_BIN, "-i", str(wav_path),
+                "-af", "silencedetect=noise=-32dB:d=0.35",
+                "-f", "null", "-",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=90,
+        )
+        stderr = proc.stderr or ""
+    except Exception:
+        return []
+    mids: List[float] = []
+    cur_start: Optional[float] = None
+    for line in stderr.splitlines():
+        ms = re.search(r"silence_start:\s*([0-9.]+)", line)
+        if ms:
+            cur_start = float(ms.group(1))
+            continue
+        me = re.search(r"silence_end:\s*([0-9.]+)", line)
+        if me:
+            end_t = float(me.group(1))
+            st_t = cur_start if cur_start is not None else end_t
+            mids.append(round((st_t + end_t) / 2.0, 2))
+            cur_start = None
+    return mids
+
+
+def _proofread_segments(
+    segments: List[Dict[str, Any]],
+    glossary: List[str],
+    cfg: Dict[str, Any],
+    meeting_id: str = "",
+) -> List[Dict[str, Any]]:
+    """Batch-proofread ASR segments via LLM (punctuation, typos, domain glossary) while preserving raw_text."""
+    if not segments or not cfg.get("asr_proofread", True) or not _has_llm_configured(cfg):
+        return segments
+    clean_terms = [str(t).strip() for t in (glossary or []) if str(t).strip()][:80]
+    glossary_line = "、".join(clean_terms) if clean_terms else "（无额外词库）"
+
+    # Build batches of ~2800 chars, skipping failed chunks
+    batches: List[List[int]] = []
+    cur_batch: List[int] = []
+    cur_chars = 0
+    for idx, seg in enumerate(segments):
+        if seg.get("asr_failed") or not str(seg.get("text") or "").strip():
+            continue
+        t_len = len(str(seg.get("text") or ""))
+        if cur_batch and (cur_chars + t_len > 2800 or len(cur_batch) >= 24):
+            batches.append(cur_batch)
+            cur_batch = []
+            cur_chars = 0
+        cur_batch.append(idx)
+        cur_chars += t_len
+    if cur_batch:
+        batches.append(cur_batch)
+
+    for b_idx, idx_list in enumerate(batches):
+        if meeting_id and _is_job_cancelled(meeting_id):
+            break
+        src_texts = [str(segments[i].get("text") or "").strip() for i in idx_list]
+        sys_p = (
+            "你是中文会议语音转写校对专家。请对输入的语音转写段落数组做轻量校对：\n"
+            "1. 仅修正标点断句、明显同音错别字，并优先按【专业词库】统一专有名词写法；\n"
+            "2. 严禁删减、合并、拆分或编造内容；\n"
+            f"3. 输出严格 JSON 对象 {{\"texts\": [...]}}，数组长度必须与输入完全一致（共 {len(src_texts)} 条）。"
+        )
+        usr_p = (
+            f"【专业词库】{glossary_line}\n\n"
+            f"【待校对段落 JSON 数组（共 {len(src_texts)} 条）】\n"
+            + json.dumps(src_texts, ensure_ascii=False)
+        )
+        try:
+            raw = call_llm(
+                [{"role": "system", "content": sys_p}, {"role": "user", "content": usr_p}],
+                cfg=cfg,
+                temperature=0.1,
+                max_tokens=8192,
+                json_mode=True,
+                reasoning_effort="low",
+            )
+            parsed = _extract_json_block(raw)
+            fixed = parsed.get("texts") if isinstance(parsed, dict) else None
+            if isinstance(fixed, list) and len(fixed) == len(idx_list):
+                for seg_i, new_t in zip(idx_list, fixed):
+                    nt = str(new_t or "").strip()
+                    if nt:
+                        orig = str(segments[seg_i].get("text") or "").strip()
+                        if nt != orig:
+                            segments[seg_i].setdefault("raw_text", orig)
+                            segments[seg_i]["text"] = nt
+            else:
+                print(f"[asr-proofread] batch {b_idx + 1} length mismatch, keeping original", file=sys.stderr, flush=True)
+        except Exception as e_pr:
+            print(f"[asr-proofread] batch {b_idx + 1} skipped: {e_pr}", file=sys.stderr, flush=True)
+    return segments
+
+
 def transcribe_audio_cloud_asr(
     meeting_id: str,
     wav_path: Path,
     duration: float,
     cfg: Dict[str, Any],
 ) -> List[Dict[str, Any]]:
-    """Split 16kHz WAV into 25s chunks and transcribe concurrently via Cloud AI ASR (zero local CPU load)."""
+    """Split 16kHz WAV at silence points (20-30s, re-encoded) and transcribe concurrently with per-chunk fault tolerance."""
     asr_cfg = _resolve_cloud_asr_config(cfg)
     if not asr_cfg:
         raise RuntimeError("当前供应商暂未支持云端 AI 语音转写")
 
-    chunk_sec = 25
+    eff_dur = float(duration or 0.0) or get_audio_duration(wav_path)
+    silence_pts = _detect_silence_midpoints(wav_path)
+    windows = _plan_chunk_windows(eff_dur, silence_pts, min_sec=20.0, target_sec=25.0, max_sec=30.0)
+    if not windows:
+        return []
+
     chunks_dir = wav_path.parent / f"_asr_chunks_{uuid.uuid4().hex[:6]}"
     chunks_dir.mkdir(parents=True, exist_ok=True)
     try:
-        subprocess.run(
-            [
-                FFMPEG_BIN, "-y", "-i", str(wav_path),
-                "-f", "segment", "-segment_time", str(chunk_sec),
-                "-c", "copy", str(chunks_dir / "chunk_%04d.wav"),
-            ],
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=180,
-        )
-        chunk_files = sorted(chunks_dir.glob("chunk_*.wav"))
-        total_chunks = len(chunk_files)
-        if total_chunks == 0:
-            return []
+        chunk_specs: List[tuple[int, float, float, Path]] = []
+        for idx, (st, ed) in enumerate(windows):
+            cp = chunks_dir / f"chunk_{idx:04d}.wav"
+            subprocess.run(
+                [
+                    FFMPEG_BIN, "-y",
+                    "-ss", f"{st:.2f}", "-to", f"{ed:.2f}",
+                    "-i", str(wav_path),
+                    "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
+                    str(cp),
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=60,
+            )
+            chunk_specs.append((idx, st, ed, cp))
 
-        results: List[Optional[str]] = [None] * total_chunks
+        total_chunks = len(chunk_specs)
+        results: List[Optional[Dict[str, Any]]] = [None] * total_chunks
         done_cnt = 0
+        failed_cnt = 0
         done_lock = threading.Lock()
 
-        def _worker(idx_path):
-            nonlocal done_cnt
+        def _worker(spec):
+            nonlocal done_cnt, failed_cnt
             if _is_job_cancelled(meeting_id):
                 return
-            idx, cp = idx_path
-            txt = _transcribe_wav_chunk_cloud(asr_cfg, cp)
-            results[idx] = txt
+            idx, st, ed, cp = spec
+            try:
+                txt = _transcribe_wav_chunk_cloud(asr_cfg, cp)
+                results[idx] = {"start": st, "end": max(st + 0.5, ed), "text": (txt or "").strip(), "asr_failed": False}
+            except Exception as e_chunk:
+                print(f"[cloud-asr] chunk {idx + 1}/{total_chunks} failed: {e_chunk}", file=sys.stderr, flush=True)
+                results[idx] = {
+                    "start": st,
+                    "end": max(st + 0.5, ed),
+                    "text": "[此段转写失败]",
+                    "asr_failed": True,
+                    "asr_error": str(e_chunk)[:140],
+                }
+                with done_lock:
+                    failed_cnt += 1
             with done_lock:
                 done_cnt += 1
                 cur = done_cnt
-            pct = min(68, 18 + int((cur / total_chunks) * 50))
-            est_pos = min(duration, cur * chunk_sec) if duration > 0 else cur * chunk_sec
+                fc = failed_cnt
+            pct = min(64, 18 + int((cur / total_chunks) * 46))
+            fail_note = f"（{fc} 段失败已隔离）" if fc else ""
             _update_meeting_job(
                 meeting_id,
                 progress=pct,
-                stage=f"云端 AI ({asr_cfg['model']}) 转写中：{cur}/{total_chunks} 段（{format_ts(est_pos)} / {format_ts(duration)}）",
+                stage=f"云端 AI ({asr_cfg['model']}) 转写中：{cur}/{total_chunks} 段（{format_ts(ed)} / {format_ts(eff_dur)}）{fail_note}",
                 model=asr_cfg["model"],
                 step_updates={"transcribe": "running"},
             )
 
         with ThreadPoolExecutor(max_workers=4, thread_name_prefix="cloud-asr") as pool:
-            list(pool.map(_worker, enumerate(chunk_files)))
+            list(pool.map(_worker, chunk_specs))
 
         segments: List[Dict[str, Any]] = []
-        for idx, txt in enumerate(results):
-            clean = (txt or "").strip()
+        for item in results:
+            if not item:
+                continue
+            clean = str(item.get("text") or "").strip()
             if not clean:
                 continue
-            st = round(float(idx * chunk_sec), 2)
-            ed = round(min(duration, float((idx + 1) * chunk_sec)) if duration > 0 else float((idx + 1) * chunk_sec), 2)
-            segments.append({
-                "start": st,
-                "end": max(st + 1.0, ed),
+            seg_obj: Dict[str, Any] = {
+                "start": round(float(item["start"]), 2),
+                "end": round(float(item["end"]), 2),
                 "text": clean,
                 "speaker": "说话人1",
-            })
+            }
+            if item.get("asr_failed"):
+                seg_obj["asr_failed"] = True
+                seg_obj["asr_error"] = item.get("asr_error", "")
+            segments.append(seg_obj)
+
+        if segments and cfg.get("asr_proofread", True) and _has_llm_configured(cfg):
+            _update_meeting_job(
+                meeting_id,
+                progress=67,
+                stage="正在按专业词库进行智能标点与术语校对...",
+                step_updates={"transcribe": "running"},
+            )
+            segments = _proofread_segments(segments, cfg.get("glossary") or DEFAULT_GLOSSARY, cfg, meeting_id=meeting_id)
+
         return segments
     finally:
         shutil.rmtree(chunks_dir, ignore_errors=True)
@@ -2769,11 +3154,15 @@ def process_meeting_job(meeting_id: str, audio_path: Path, enable_diarization: b
             _update_meeting_job(
                 meeting_id,
                 progress=18,
-                stage=f"正在调用云端 AI 语音转写（{asr_cfg['model']}，不占用本机 CPU）...",
+                stage=f"正在调用云端 AI 语音转写（{asr_cfg['model']}，静音点切片）...",
                 model=asr_cfg["model"],
                 step_updates={"transcribe": "running"},
             )
             raw_segments = transcribe_audio_cloud_asr(meeting_id, wav_path, duration, cfg)
+            # Chunked cloud ASR produces slice-estimated timestamps (~20-30s granularity)
+            fresh_m = load_meeting(meeting_id)
+            fresh_m["transcript_source"] = "chunk_estimated"
+            save_meeting(meeting_id, fresh_m)
         else:
             _update_meeting_job(
                 meeting_id,
@@ -4579,6 +4968,8 @@ class ConfigUpdate(BaseModel):
     whisper_model: Optional[str] = None
     language: Optional[str] = None
     custom_prompt: Optional[str] = None
+    glossary: Optional[List[str]] = None
+    asr_proofread: Optional[bool] = None
 
 
 class ModelProfileUpsert(BaseModel):
@@ -4732,6 +5123,10 @@ def api_save_config(body: ConfigUpdate):
         cfg["language"] = body.language.strip()
     if body.custom_prompt is not None:
         cfg["custom_prompt"] = body.custom_prompt.strip()
+    if body.glossary is not None:
+        cfg["glossary"] = [str(t).strip() for t in body.glossary if str(t).strip()][:120]
+    if body.asr_proofread is not None:
+        cfg["asr_proofread"] = bool(body.asr_proofread)
     save_config(cfg)
     return {
         "ok": True,
@@ -6423,6 +6818,7 @@ class GenerateHtmlRequest(BaseModel):
     use_ai: bool = True
     custom_prompt: Optional[str] = None
     archetype: Optional[str] = None
+    ai_freeform: bool = False
     background: bool = False
 
 
@@ -6705,7 +7101,7 @@ def _generate_survey_html_via_json(
 {transcript_excerpt or '（暂无）'}
 """
     sys_prompt += "\n6. 字符串值内部如需引号请统一使用中文直角引号「」，严禁出现未转义的英文双引号；整体 JSON 保持精炼高密度（每个 L2 含 2-3 个 L3 控制点，timestamps 不超过 15 条），确保完整闭合。"
-    sys_prompt += _skill_directive_block()
+    sys_prompt += _skill_cards("html_data", "survey")
     payload = None
     last_err: Optional[Exception] = None
     for attempt_idx in range(2):
@@ -6726,7 +7122,7 @@ def _generate_survey_html_via_json(
                     cfg=cfg,
                     temperature=0.1 if attempt_idx == 0 else 0.05,
                     max_tokens=16384,
-                    disable_thinking=True,
+                    reasoning_effort="low",
                 )
             )
             parsed = _extract_json_block(raw)
@@ -6742,79 +7138,489 @@ def _generate_survey_html_via_json(
     return _render_survey_template_html(m, payload, policy)
 
 
-def generate_ai_html_report(
+_THEME_PRESETS: Dict[str, str] = {
+    "teal": ":root { --accent: #0f766e; --accent-soft: #f0fdfa; --accent-border: #99f6e4; }",
+    "slate": ":root { --accent: #334155; --accent-soft: #f1f5f9; --accent-border: #cbd5e1; }",
+    "amber": ":root { --accent: #b45309; --accent-soft: #fffbeb; --accent-border: #fde68a; }",
+    "indigo": ":root { --accent: #4338ca; --accent-soft: #eef2ff; --accent-border: #c7d2fe; }",
+    "emerald": ":root { --accent: #047857; --accent-soft: #ecfdf5; --accent-border: #a7f3d0; }",
+}
+
+
+def _parse_custom_html_prefs(custom_prompt: str) -> Dict[str, Any]:
+    """Parse lightweight layout/theme preferences from custom_prompt without forcing freeform HTML."""
+    txt = (custom_prompt or "").strip()
+    theme = "teal"
+    if any(k in txt for k in ("极简", "黑白", "深灰", "商务灰", "灰")):
+        theme = "slate"
+    elif any(k in txt for k in ("暖色", "琥珀", "橙", "金", "暖")):
+        theme = "amber"
+    elif any(k in txt for k in ("紫", "靛", "科技")):
+        theme = "indigo"
+    elif any(k in txt for k in ("绿", "生态", "清爽")):
+        theme = "emerald"
+    actions_first = any(k in txt for k in ("待办优先", "行动项置顶", "先看行动", "先看待办"))
+    return {"theme": theme, "actions_first": actions_first, "focus": txt[:160]}
+
+
+def _fmt_anchor_badge(anchor: str, src_type: str) -> str:
+    a = str(anchor or "").strip()
+    if not a:
+        return ""
+    if src_type == "plain_text":
+        a = _strip_timestamps_for_plain_text(a).strip()
+        if not a:
+            return ""
+    elif src_type == "chunk_estimated" and re.match(r"^\[\d{1,2}:\d{2}", a):
+        a = "≈" + a
+    return f'<span class="anchor-pill">{html.escape(a)}</span>'
+
+
+def _prio_badge(prio: str) -> str:
+    p = str(prio or "中").strip()
+    cls = "badge-high" if p in ("高", "P0") else ("badge-low" if p in ("低", "P2") else "badge-mid")
+    return f'<span class="badge {cls}">{html.escape(p)}</span>'
+
+
+def _render_actions_section(action_items: List[Dict[str, Any]], src_type: str) -> str:
+    if not action_items:
+        return ""
+    owners = sorted({str(it.get("owner") or "待定").strip() or "待定" for it in action_items if isinstance(it, dict)})
+    owner_btns = "".join(
+        f'<button class="filter-btn" data-owner="{html.escape(ow)}">{html.escape(ow)}</button>'
+        for ow in owners[:12]
+    )
+    rows: List[str] = []
+    for idx, it in enumerate(action_items):
+        if not isinstance(it, dict):
+            continue
+        task = html.escape(str(it.get("task") or "").strip())
+        if not task:
+            continue
+        owner = str(it.get("owner") or "待定").strip() or "待定"
+        ddl = str(it.get("deadline") or "待定").strip() or "待定"
+        prio = str(it.get("priority") or "中").strip() or "中"
+        done = bool(it.get("done", False))
+        rows.append(
+            f'<tr class="act-row" data-owner="{html.escape(owner)}" data-prio="{html.escape(prio)}" data-done="{"1" if done else "0"}">'
+            f'<td>{idx + 1}</td><td>{task}</td><td>{html.escape(owner)}</td><td>{html.escape(ddl)}</td>'
+            f'<td>{_prio_badge(prio)}</td><td>{"已完成" if done else "待跟进"}</td></tr>'
+        )
+    if not rows:
+        return ""
+    return (
+        '<section class="section" id="sec-actions">'
+        f'<div class="section-head"><div class="section-title"><span class="dot"></span>行动项与分工看板'
+        f'<span class="count-badge">{len(rows)} 项</span></div></div>'
+        '<div class="filter-bar" id="act-filter-bar">'
+        '<button class="filter-btn active" data-filter="all">全部</button>'
+        '<button class="filter-btn" data-filter="open">未完成</button>'
+        '<button class="filter-btn" data-filter="high">高优先级</button>'
+        f'{owner_btns}</div>'
+        '<div class="table-wrap"><table><thead><tr><th>#</th><th>行动项</th><th>责任人</th><th>截止时间</th><th>优先级</th><th>状态</th></tr></thead>'
+        f'<tbody id="act-tbody">{"".join(rows)}</tbody></table></div></section>'
+    )
+
+
+def _render_open_questions_section(open_questions: List[Dict[str, Any]]) -> str:
+    items = [q for q in (open_questions or []) if isinstance(q, dict) and (q.get("topic") or q.get("detail"))]
+    if not items:
+        return ""
+    cards = "".join(
+        f'<div class="item-card"><div class="item-card-title">{html.escape(str(q.get("topic") or "待确认"))}</div>'
+        f'<div class="item-card-body">{html.escape(str(q.get("detail") or ""))}</div></div>'
+        for q in items
+    )
+    return (
+        '<section class="section">'
+        f'<div class="section-head"><div class="section-title"><span class="dot"></span>待确认清单'
+        f'<span class="count-badge">{len(items)} 项</span></div></div>'
+        f'<div class="grid-2">{cards}</div></section>'
+    )
+
+
+def _render_md_fallback_section(summary_md: str, src_type: str) -> str:
+    txt = _strip_timestamps_for_plain_text(summary_md) if src_type == "plain_text" else (summary_md or "")
+    if not txt.strip():
+        return ""
+    html_lines: List[str] = []
+    in_ul = False
+    for line in txt.splitlines():
+        s = line.strip()
+        if not s:
+            if in_ul:
+                html_lines.append("</ul>")
+                in_ul = False
+            continue
+        if s.startswith("### "):
+            if in_ul:
+                html_lines.append("</ul>"); in_ul = False
+            html_lines.append(f"<h3>{html.escape(s[4:])}</h3>")
+        elif s.startswith("## ") or s.startswith("# "):
+            if in_ul:
+                html_lines.append("</ul>"); in_ul = False
+            html_lines.append(f"<h2>{html.escape(s.lstrip('# ').strip())}</h2>")
+        elif re.match(r"^(?:[-*+]|\d+[.)、])\s+", s):
+            if not in_ul:
+                html_lines.append("<ul>"); in_ul = True
+            item = re.sub(r"^(?:[-*+]|\d+[.)、])\s+", "", s)
+            html_lines.append(f"<li>{html.escape(item)}</li>")
+        else:
+            if in_ul:
+                html_lines.append("</ul>"); in_ul = False
+            html_lines.append(f"<p>{html.escape(s)}</p>")
+    if in_ul:
+        html_lines.append("</ul>")
+    return (
+        '<section class="section">'
+        '<div class="section-head"><div class="section-title"><span class="dot"></span>完整结构化纪要</div></div>'
+        f'<div class="md-fallback">{"".join(html_lines)}</div></section>'
+    )
+
+
+def _render_archetype_html_report(
+    m: Dict[str, Any],
+    arch: Dict[str, Any],
+    tpl_key: str,
+    src_type: str,
+    policy: Dict[str, str],
+    custom_prompt: str = "",
+) -> str:
+    """Render unified offline report shell + archetype-specific interactive module from structured JSON."""
+    shell = REPORT_SHELL_PATH.read_text(encoding="utf-8") if REPORT_SHELL_PATH.is_file() else ""
+    if not shell:
+        return _build_static_fallback_html(m, tpl_key)
+
+    arch_key = arch.get("key") or "meeting"
+    title = (m.get("title") or "会议纪要").strip()
+    rd = m.get("report_data") if isinstance(m.get("report_data"), dict) else {}
+    summary_md = (m.get("summaries") or {}).get(tpl_key) or next(iter((m.get("summaries") or {}).values()), "")
+    abstract = (m.get("abstract") or "").strip() or (re.sub(r"[#*`>\-\s]+", " ", summary_md).strip()[:160] or "暂无摘要")
+    if src_type == "plain_text":
+        abstract = _strip_timestamps_for_plain_text(abstract)
+    actions = m.get("action_items") or []
+    prefs = _parse_custom_html_prefs(custom_prompt)
+    theme_css = _THEME_PRESETS.get(prefs["theme"], _THEME_PRESETS["teal"])
+
+    meta_pills = "".join([
+        f'<span class="meta-pill">分类：{html.escape(str(m.get("category") or arch.get("category_hint") or "未分类"))}</span>',
+        f'<span class="meta-pill">时长：{html.escape(format_ts(m.get("duration", 0)))}</span>',
+        f'<span class="meta-pill">锚点：{html.escape(policy["tier"])}</span>',
+    ])
+    if prefs["focus"]:
+        meta_pills += f'<span class="meta-pill">定制侧重：{html.escape(prefs["focus"][:28])}</span>'
+
+    sections: List[str] = []
+    extra_js_parts: List[str] = [
+        """
+(function(){
+  var bar = document.getElementById('act-filter-bar');
+  if(!bar) return;
+  bar.addEventListener('click', function(e){
+    var btn = e.target.closest('.filter-btn');
+    if(!btn) return;
+    bar.querySelectorAll('.filter-btn').forEach(function(b){ b.classList.remove('active'); });
+    btn.classList.add('active');
+    var f = btn.getAttribute('data-filter');
+    var ow = btn.getAttribute('data-owner');
+    document.querySelectorAll('#act-tbody .act-row').forEach(function(tr){
+      var show = true;
+      if(ow) show = tr.getAttribute('data-owner') === ow;
+      else if(f === 'open') show = tr.getAttribute('data-done') !== '1';
+      else if(f === 'high') show = tr.getAttribute('data-prio') === '高';
+      tr.style.display = show ? '' : 'none';
+    });
+  });
+})();
+"""
+    ]
+
+    if arch_key == "meeting":
+        decisions = [d for d in (rd.get("decisions") or []) if isinstance(d, dict)]
+        if decisions:
+            cards = "".join(
+                f'<div class="item-card highlight"><div class="item-card-title">{html.escape(str(d.get("title") or "决议"))}{_fmt_anchor_badge(d.get("anchor", ""), src_type)}</div>'
+                f'<div class="item-card-body">{html.escape(str(d.get("detail") or ""))}</div>'
+                f'<div class="item-card-meta"><span>负责/拍板：{html.escape(str(d.get("owner") or "待定"))}</span></div></div>'
+                for d in decisions
+            )
+            sections.append(f'<section class="section"><div class="section-head"><div class="section-title"><span class="dot"></span>核心拍板决议<span class="count-badge">{len(decisions)} 项</span></div></div><div class="grid-2">{cards}</div></section>')
+        blockers = [b for b in (rd.get("blockers") or []) if isinstance(b, dict)]
+        if blockers:
+            cards = "".join(
+                f'<div class="item-card"><div class="item-card-title">{_prio_badge(b.get("severity", "中"))} {html.escape(str(b.get("title") or "阻塞项"))}{_fmt_anchor_badge(b.get("anchor", ""), src_type)}</div>'
+                f'<div class="item-card-body">{html.escape(str(b.get("impact") or ""))}</div>'
+                f'<div class="item-card-meta"><span>协调人：{html.escape(str(b.get("owner") or "待定"))}</span></div></div>'
+                for b in blockers
+            )
+            sections.append(f'<section class="section"><div class="section-head"><div class="section-title"><span class="dot"></span>当前阻塞与风险<span class="count-badge">{len(blockers)} 项</span></div></div><div class="grid-2">{cards}</div></section>')
+        cps = [c for c in (rd.get("checkpoints") or []) if isinstance(c, dict)]
+        if cps:
+            cards = "".join(
+                f'<div class="item-card"><div class="item-card-title">{html.escape(str(c.get("milestone") or "检查点"))}</div>'
+                f'<div class="item-card-body">{html.escape(str(c.get("criteria") or ""))}</div>'
+                f'<div class="item-card-meta"><span>时间：{html.escape(str(c.get("date") or "待定"))}</span></div></div>'
+                for c in cps
+            )
+            sections.append(f'<section class="section"><div class="section-head"><div class="section-title"><span class="dot"></span>下期检查点</div></div><div class="grid-3">{cards}</div></section>')
+
+    elif arch_key == "training":
+        prereqs = [p for p in (rd.get("prerequisites") or []) if isinstance(p, dict)]
+        if prereqs:
+            cards = "".join(
+                f'<div class="item-card"><div class="item-card-title">{html.escape(str(p.get("item") or "前置条件"))}</div>'
+                f'<div class="item-card-body">{html.escape(str(p.get("detail") or ""))}</div></div>'
+                for p in prereqs
+            )
+            sections.append(f'<section class="section"><div class="section-head"><div class="section-title"><span class="dot"></span>适用场景与前置条件</div></div><div class="grid-3">{cards}</div></section>')
+        steps = [s for s in (rd.get("sop_steps") or []) if isinstance(s, dict)]
+        if steps:
+            storage_key = f"sop_{re.sub(r'[^a-zA-Z0-9_-]', '', str(m.get('id') or 'doc'))}"
+            step_html = "".join(
+                f'<label class="sop-step" data-sop-idx="{i}"><input type="checkbox" class="sop-check" data-sop-idx="{i}">'
+                f'<span class="sop-num">{html.escape(str(s.get("step_no") or (i + 1)))}</span>'
+                f'<div><div class="item-card-title">{html.escape(str(s.get("title") or f"步骤 {i + 1}"))}{_fmt_anchor_badge(s.get("anchor", ""), src_type)}</div>'
+                f'<div class="item-card-body">{html.escape(str(s.get("action") or ""))}</div>'
+                f'<div class="item-card-meta"><span>系统：{html.escape(str(s.get("system") or "通用"))}</span><span>核对：{html.escape(str(s.get("check") or "无"))}</span></div></div></label>'
+                for i, s in enumerate(steps)
+            )
+            sections.append(f'<section class="section"><div class="section-head"><div class="section-title"><span class="dot"></span>可勾选标准操作步骤（SOP）<span class="count-badge" id="sop-progress">0 / {len(steps)} 已完成</span></div></div><div class="sop-list" data-storage-key="{storage_key}">{step_html}</div></section>')
+            extra_js_parts.append(
+                """
+(function(){
+  var list = document.querySelector('.sop-list');
+  if(!list) return;
+  var sk = list.getAttribute('data-storage-key') || 'sop_state';
+  var saved = {};
+  try { saved = JSON.parse(localStorage.getItem(sk) || '{}') || {}; } catch(e) {}
+  var checks = list.querySelectorAll('.sop-check');
+  function sync(){
+    var done = 0;
+    checks.forEach(function(cb){
+      var idx = cb.getAttribute('data-sop-idx');
+      var row = cb.closest('.sop-step');
+      if(cb.checked){ done++; row && row.classList.add('done'); } else { row && row.classList.remove('done'); }
+      saved[idx] = cb.checked;
+    });
+    var p = document.getElementById('sop-progress');
+    if(p) p.textContent = done + ' / ' + checks.length + ' 已完成';
+    try { localStorage.setItem(sk, JSON.stringify(saved)); } catch(e) {}
+  }
+  checks.forEach(function(cb){
+    var idx = cb.getAttribute('data-sop-idx');
+    if(saved[idx]) cb.checked = true;
+    cb.addEventListener('change', sync);
+  });
+  sync();
+})();
+"""
+            )
+        pitfalls = [p for p in (rd.get("pitfalls") or []) if isinstance(p, dict)]
+        if pitfalls:
+            cards = "".join(
+                f'<div class="item-card"><div class="item-card-title">{_prio_badge("高")} {html.escape(str(p.get("title") or "易错点"))}{_fmt_anchor_badge(p.get("anchor", ""), src_type)}</div>'
+                f'<div class="item-card-body"><strong>常见错误：</strong>{html.escape(str(p.get("cause") or ""))}<br><strong>避坑方式：</strong>{html.escape(str(p.get("fix") or ""))}</div></div>'
+                for p in pitfalls
+            )
+            sections.append(f'<section class="section"><div class="section-head"><div class="section-title"><span class="dot"></span>易错点与避坑提示</div></div><div class="grid-2">{cards}</div></section>')
+        qas = [q for q in (rd.get("qa") or []) if isinstance(q, dict)]
+        if qas:
+            qa_html = "".join(
+                f'<details class="qa-item" data-qa-text="{html.escape((str(q.get("q") or "") + " " + str(q.get("a") or "")).lower())}">'
+                f'<summary><span>Q: {html.escape(str(q.get("q") or ""))}</span>{_fmt_anchor_badge(q.get("anchor", ""), src_type)}</summary>'
+                f'<div class="qa-answer">{html.escape(str(q.get("a") or ""))}</div></details>'
+                for q in qas
+            )
+            sections.append(f'<section class="section"><div class="section-head"><div class="section-title"><span class="dot"></span>现场高频 Q&amp;A<span class="count-badge">{len(qas)} 题</span></div><input class="search-input" id="qa-search" placeholder="搜索问题或关键词..."></div><div class="sop-list" id="qa-list">{qa_html}</div></section>')
+            extra_js_parts.append(
+                """
+(function(){
+  var inp = document.getElementById('qa-search');
+  if(!inp) return;
+  inp.addEventListener('input', function(){
+    var q = inp.value.trim().toLowerCase();
+    document.querySelectorAll('#qa-list .qa-item').forEach(function(el){
+      el.style.display = (!q || (el.getAttribute('data-qa-text') || '').indexOf(q) !== -1) ? '' : 'none';
+    });
+  });
+})();
+"""
+            )
+
+    elif arch_key == "review":
+        verdict = rd.get("verdict") if isinstance(rd.get("verdict"), dict) else None
+        if verdict:
+            st = str(verdict.get("status") or "待定").strip()
+            v_cls = "verdict-pass" if ("通过" in st and "条件" not in st) else ("verdict-reject" if ("退回" in st or "否" in st) else "verdict-cond")
+            sections.append(
+                f'<section class="section"><div class="verdict-banner {v_cls}">'
+                f'<div><div class="verdict-status">评审结论：{html.escape(st)}{_fmt_anchor_badge(verdict.get("anchor", ""), src_type)}</div>'
+                f'<div class="item-card-body" style="margin-top:4px;">{html.escape(str(verdict.get("summary") or ""))}</div></div></div></section>'
+            )
+        opts = [o for o in (rd.get("options") or []) if isinstance(o, dict)]
+        if opts:
+            rows = "".join(
+                f'<tr><td><strong>{html.escape(str(o.get("name") or ""))}</strong>{" " + _prio_badge("低").replace("低", "推荐") if o.get("recommended") else ""}</td>'
+                f'<td>{html.escape(str(o.get("pros") or ""))}</td><td>{html.escape(str(o.get("cons") or ""))}</td><td>{html.escape(str(o.get("cost_time") or "待定"))}</td></tr>'
+                for o in opts
+            )
+            sections.append(f'<section class="section"><div class="section-head"><div class="section-title"><span class="dot"></span>备选方案多维度对比</div></div><div class="table-wrap"><table><thead><tr><th>方案</th><th>核心优势</th><th>劣势与风险</th><th>成本/周期</th></tr></thead><tbody>{rows}</tbody></table></div></section>')
+        disputes = [d for d in (rd.get("disputes") or []) if isinstance(d, dict)]
+        if disputes:
+            cards = "".join(
+                f'<div class="item-card"><div class="item-card-title">{html.escape(str(d.get("topic") or "分歧点"))}{_fmt_anchor_badge(d.get("anchor", ""), src_type)}</div>'
+                f'<div class="item-card-body"><strong>各方观点：</strong>{html.escape(str(d.get("views") or ""))}<br><strong>裁决/结论：</strong>{html.escape(str(d.get("resolution") or "待定"))}</div></div>'
+                for d in disputes
+            )
+            sections.append(f'<section class="section"><div class="section-head"><div class="section-title"><span class="dot"></span>关键分歧与裁决</div></div><div class="grid-2">{cards}</div></section>')
+        conds = [c for c in (rd.get("conditions") or []) if isinstance(c, dict)]
+        if conds:
+            rows = "".join(
+                f'<tr><td>{i + 1}</td><td>{html.escape(str(c.get("item") or ""))}</td><td>{html.escape(str(c.get("owner") or "待定"))}</td><td>{html.escape(str(c.get("deadline") or "待定"))}</td></tr>'
+                for i, c in enumerate(conds)
+            )
+            sections.append(f'<section class="section"><div class="section-head"><div class="section-title"><span class="dot"></span>放行前置条件清单</div></div><div class="table-wrap"><table><thead><tr><th>#</th><th>前置条件</th><th>责任人</th><th>截止时间</th></tr></thead><tbody>{rows}</tbody></table></div></section>')
+
+    elif arch_key == "comm":
+        cons = [c for c in (rd.get("consensus") or []) if isinstance(c, dict)]
+        if cons:
+            cards = "".join(
+                f'<div class="item-card highlight"><div class="item-card-title">{html.escape(str(c.get("point") or "共识"))}{_fmt_anchor_badge(c.get("anchor", ""), src_type)}</div>'
+                f'<div class="item-card-body">{html.escape(str(c.get("detail") or ""))}</div></div>'
+                for c in cons
+            )
+            sections.append(f'<section class="section"><div class="section-head"><div class="section-title"><span class="dot"></span>核心共识与目标对齐</div></div><div class="grid-2">{cards}</div></section>')
+        cals = [c for c in (rd.get("calibrations") or []) if isinstance(c, dict)]
+        if cals:
+            pairs = "".join(
+                f'<div><div class="item-card-title" style="margin-bottom:6px;">{html.escape(str(c.get("topic") or "认知校准"))}{_fmt_anchor_badge(c.get("anchor", ""), src_type)}</div>'
+                f'<div class="ba-pair"><div class="ba-col"><div class="ba-label">Before · 原有现状/认知</div><div class="item-card-body">{html.escape(str(c.get("before") or ""))}</div></div>'
+                f'<div class="ba-col after"><div class="ba-label">After · 校准后目标/做法</div><div class="item-card-body">{html.escape(str(c.get("after") or ""))}</div></div></div></div>'
+                for c in cals
+            )
+            sections.append(f'<section class="section"><div class="section-head"><div class="section-title"><span class="dot"></span>Before → After 认知校准</div></div><div class="sop-list">{pairs}</div></section>')
+        rmap = [r for r in (rd.get("roadmap") or []) if isinstance(r, dict)]
+        if rmap:
+            cards = "".join(
+                f'<div class="item-card"><div class="item-card-title">{html.escape(str(r.get("phase") or "阶段"))}</div>'
+                f'<div class="item-card-body"><strong>目标：</strong>{html.escape(str(r.get("goal") or ""))}</div>'
+                f'<ul style="padding-left:18px;font-size:13px;color:var(--text-2);">{"".join(f"<li>{html.escape(str(a))}</li>" for a in (r.get("actions") or []))}</ul></div>'
+                for r in rmap
+            )
+            sections.append(f'<section class="section"><div class="section-head"><div class="section-title"><span class="dot"></span>分阶段推进路线图</div></div><div class="grid-3">{cards}</div></section>')
+
+    elif arch_key == "workpaper":
+        scope = str(rd.get("scope") or "").strip()
+        if scope:
+            sections.append(f'<section class="section"><div class="section-head"><div class="section-title"><span class="dot"></span>适用范围与核心原则</div></div><div class="item-card-body">{html.escape(scope)}</div></section>')
+        rules = [r for r in (rd.get("rules") or []) if isinstance(r, dict)]
+        if rules:
+            rows = "".join(
+                f'<tr class="wp-row" data-wp-text="{html.escape((str(r.get("category") or "") + " " + str(r.get("rule") or "") + " " + str(r.get("condition") or "") + " " + str(r.get("handling") or "")).lower())}">'
+                f'<td><span class="badge">{html.escape(str(r.get("category") or "通用"))}</span></td>'
+                f'<td><strong>{html.escape(str(r.get("rule") or ""))}</strong>{_fmt_anchor_badge(r.get("anchor", ""), src_type)}</td>'
+                f'<td>{html.escape(str(r.get("condition") or ""))}</td><td>{html.escape(str(r.get("handling") or ""))}</td></tr>'
+                for r in rules
+            )
+            sections.append(
+                f'<section class="section"><div class="section-head"><div class="section-title"><span class="dot"></span>结构化口径与规则速查表<span class="count-badge">{len(rules)} 条</span></div>'
+                '<input class="search-input" id="wp-search" placeholder="搜索科目、规则、条件..."></div>'
+                f'<div class="table-wrap"><table><thead><tr><th>分类/科目</th><th>口径/规则</th><th>适用条件</th><th>处理方式/映射值</th></tr></thead><tbody id="wp-tbody">{rows}</tbody></table></div></section>'
+            )
+            extra_js_parts.append(
+                """
+(function(){
+  var inp = document.getElementById('wp-search');
+  if(!inp) return;
+  inp.addEventListener('input', function(){
+    var q = inp.value.trim().toLowerCase();
+    document.querySelectorAll('#wp-tbody .wp-row').forEach(function(tr){
+      tr.style.display = (!q || (tr.getAttribute('data-wp-text') || '').indexOf(q) !== -1) ? '' : 'none';
+    });
+  });
+})();
+"""
+            )
+        excs = [e for e in (rd.get("exceptions") or []) if isinstance(e, dict)]
+        if excs:
+            cards = "".join(
+                f'<div class="item-card"><div class="item-card-title">{html.escape(str(e.get("scene") or "例外场景"))}{_fmt_anchor_badge(e.get("anchor", ""), src_type)}</div>'
+                f'<div class="item-card-body">{html.escape(str(e.get("handling") or ""))}</div></div>'
+                for e in excs
+            )
+            sections.append(f'<section class="section"><div class="section-head"><div class="section-title"><span class="dot"></span>例外与特殊处理情形</div></div><div class="grid-2">{cards}</div></section>')
+        chk = [c for c in (rd.get("checklist") or []) if isinstance(c, dict)]
+        if chk:
+            chk_html = "".join(
+                f'<label class="sop-step"><input type="checkbox" class="sop-check"><div><div class="item-card-title">{html.escape(str(c.get("item") or ""))}</div>'
+                f'<div class="item-card-meta"><span>核对人：{html.escape(str(c.get("owner") or "待定"))}</span><span>状态：{html.escape(str(c.get("status") or "待核对"))}</span></div></div></label>'
+                for c in chk
+            )
+            sections.append(f'<section class="section"><div class="section-head"><div class="section-title"><span class="dot"></span>待核对清单</div></div><div class="sop-list">{chk_html}</div></section>')
+
+    actions_sec = _render_actions_section(actions, src_type)
+    if actions_sec:
+        if prefs["actions_first"]:
+            sections.insert(0, actions_sec)
+        else:
+            sections.append(actions_sec)
+
+    oq_sec = _render_open_questions_section(rd.get("open_questions") or [])
+    if oq_sec:
+        sections.append(oq_sec)
+
+    # Always include full structured minutes as reference if archetype sections are sparse
+    if len(sections) <= 1 or not rd:
+        md_sec = _render_md_fallback_section(summary_md, src_type)
+        if md_sec:
+            sections.append(md_sec)
+
+    rendered = (
+        shell.replace("{{TITLE}}", html.escape(title))
+        .replace("{{ARCHETYPE_NAME}}", html.escape(str(arch.get("name") or "会议报告")))
+        .replace("{{THEME_CSS}}", theme_css)
+        .replace("{{META_PILLS}}", meta_pills)
+        .replace("{{ABSTRACT}}", html.escape(abstract))
+        .replace("{{MAIN_SECTIONS}}", "\n".join(sections))
+        .replace("{{FOOTER_STATEMENT}}", html.escape(policy["footer"]))
+        .replace("{{EXTRA_SCRIPT}}", "\n".join(extra_js_parts))
+    )
+    return _extract_html_document(rendered, transcript_source=src_type)
+
+
+def _generate_freeform_html_experimental(
     m: Dict[str, Any],
     tpl_key: str,
-    custom_prompt: str = "",
-    archetype_override: str = "",
-) -> tuple[str, Dict[str, Any]]:
-    """Generate a pure-offline interactive HTML report via the configured LLM following v2.0 SKILL.md (with optional user custom design prompt and archetype override)."""
-    cfg = load_config()
+    arch: Dict[str, Any],
+    src_type: str,
+    policy: Dict[str, str],
+    effective_custom: str,
+    cfg: Dict[str, Any],
+) -> str:
+    """Experimental AI freeform HTML writer (only when user explicitly enables ai_freeform)."""
     title = (m.get("title") or "会议纪要").strip()
     cat = (m.get("category") or "").strip()
-    arch = _resolve_meeting_archetype(m, archetype_override)
-    src_type = _resolve_transcript_source(m)
-    policy = _anchor_policy(src_type)
-    skill_block = _skill_directive_block()
-    effective_custom = (custom_prompt or "").strip() or (cfg.get("custom_prompt") or "").strip()
-
-    # 调研访谈型默认走「结构化 JSON → 标杆三级业务流程图模板」引擎，100% 严格还原模版且杜绝省略骨架
-    if arch.get("key") == "survey" and not effective_custom and SURVEY_TEMPLATE_PATH.is_file():
-        html_doc = _generate_survey_html_via_json(m, tpl_key, arch, src_type, policy, cfg)
-        html_doc = _extract_html_document(html_doc, transcript_source=src_type)
-        return html_doc, arch
-
     summary_md = (m.get("summaries") or {}).get(tpl_key) or next(iter((m.get("summaries") or {}).values()), "")
     actions_json = json.dumps(m.get("action_items") or [], ensure_ascii=False, indent=2)
-    transcript_text = build_transcript_text(m, max_chars=24000, include_notes=True)
-
+    transcript_text = build_transcript_text(m, max_chars=20000, include_notes=True)
     anchor_hint = (
         f"所有关键结论与节点必须使用 {policy['format']} 标注来源，页脚必须包含固定声明「{policy['footer']}」。"
         if src_type != "plain_text"
         else f"本次为无时间轴模式（plain_text），严禁出现任何 [MM:SS] 或 ≈[MM:SS]，统一用「段 N」引用原文，页脚必须包含固定声明「{policy['footer']}」。"
     )
     sys_prompt = (
-        "你是一位顶级的中文企业管理咨询与前端交互报告设计专家。"
-        "你必须严格按照工作台内置的「meeting-recording-analysis v2.0」技能规范，输出单个完整、纯离线可运行的 HTML5 文件。"
-        "【绝对铁律】"
-        "1. 零外链（G1）：禁止任何外部 CDN、字体、图片或带协议头的网址；原话含网址时剥离协议头展示（如 erp.company.com）。"
-        "2. 严禁内嵌思维导图（G1）：禁止在 HTML 内渲染思维导图、画布或「业务主视图 / 全景思维导图」切换按钮。"
-        "3. 严禁编造实体（C2）：金额、日期、人名、科目编码必须严格来自输入资料；" + anchor_hint + "\n"
-        "4. 必须输出完整可运行的 <!DOCTYPE html>...</html> 代码，严禁使用 `...` 或注释省略任何 CSS、HTML 或 JS 代码，不要输出解释文字。"
+        "你是中文企业管理咨询与前端交互报告设计专家，输出单个完整、纯离线可运行的 HTML5 文件。\n"
+        "【硬约束】1. 零外链（禁止 http/https）；2. 严禁内嵌思维导图；3. 严禁编造实体；"
+        + anchor_hint
+        + " 4. 必须输出完整 <!DOCTYPE html>...</html>，禁止省略代码。"
+        + _skill_cards("html_data", arch["key"])
     )
-    if effective_custom:
-        sys_prompt += "\n5. 若用户提供了【用户自定义设计要求】，在严格遵守上述 1–3 项安全底线的前提下，优先按用户的自定义要求调整页面视觉风格、配色、布局、模块与交互；未提供时严格按内置 v2.0 模版生成。"
-    sys_prompt += skill_block
-
-    custom_block = (
-        f"\n【用户自定义设计要求（优先按此调整布局、风格与展示重点；仍须遵守 G1 零外链/无内嵌导图、C2 不编造、C6 诚实时间轴底线）】\n{effective_custom}\n"
-        if effective_custom
-        else ""
+    custom_block = f"\n【用户自定义设计要求】\n{effective_custom}\n" if effective_custom else ""
+    user_prompt = (
+        f"请生成纯离线交互式 HTML 报告：\n- 标题：{title}\n- 分类：{cat or arch['category_hint']}\n"
+        f"- 原型：{arch['key']}（{arch['name']}）\n- 页面结构：{arch['html_layout_spec']}{custom_block}\n\n"
+        f"【结构化纪要】\n{summary_md or '（暂无）'}\n\n【行动项】\n{actions_json}\n\n【逐字稿节选】\n{transcript_text or '（暂无）'}"
     )
-    user_prompt = f"""请为以下会议记录生成一份高颜值、纯离线、单文件的交互式中文 HTML 报告：
-
-【基础信息】
-- 会议标题：{title}
-- 会议分类：{cat or arch['category_hint']}
-- 会议时长：{format_ts(m.get('duration', 0))}
-- 创建时间：{m.get('created_at', '')}
-- 转写来源与锚点等级：{src_type}（{policy['tier']}，锚点格式 {policy['format']}，页脚声明：{policy['footer']}）
-
-【v2.0 标题驱动路由结果】
-- 匹配原型：{arch['key']}（{arch['name']}）
-- 路由依据：{arch.get('route_reason', '')}
-- 页面专属结构与交互要求：{arch['html_layout_spec']}
-- 重点提炼维度：{arch['minutes_focus']}{custom_block}
-
-【结构化纪要】
-{summary_md or '（暂无）'}
-
-【行动项 JSON】
-{actions_json}
-
-【逐字稿与补充笔记（节选）】
-{transcript_text or '（暂无）'}
-"""
     raw = "".join(
         call_llm_stream(
             [
@@ -6824,11 +7630,58 @@ def generate_ai_html_report(
             cfg=cfg,
             temperature=0.2,
             max_tokens=20480,
-            disable_thinking=True,
+            reasoning_effort="low",
         )
     )
-    html_doc = _extract_html_document(raw, transcript_source=src_type)
-    return html_doc, arch
+    return _extract_html_document(raw, transcript_source=src_type)
+
+
+def generate_ai_html_report(
+    m: Dict[str, Any],
+    tpl_key: str,
+    custom_prompt: str = "",
+    archetype_override: str = "",
+    ai_freeform: bool = False,
+) -> tuple[str, Dict[str, Any], str]:
+    """Generate a pure-offline interactive HTML report. Default: template-rendered from structured JSON (6 archetypes). Optional: experimental AI freeform with auto-fallback to template."""
+    cfg = load_config()
+    arch = _resolve_meeting_archetype(m, archetype_override)
+    src_type = _resolve_transcript_source(m)
+    policy = _anchor_policy(src_type)
+    effective_custom = (custom_prompt or "").strip() or (cfg.get("custom_prompt") or "").strip()
+
+    # Experimental AI freeform mode (only when explicitly toggled on)
+    if ai_freeform and _has_llm_configured(cfg):
+        try:
+            html_doc = _generate_freeform_html_experimental(m, tpl_key, arch, src_type, policy, effective_custom, cfg)
+            return html_doc, arch, "ai-freeform"
+        except Exception as e_ff:
+            print(f"[generate-html] experimental ai-freeform failed, falling back to template: {e_ff}", file=sys.stderr, flush=True)
+            # Fall through to reliable template renderer below, keeping failure note
+            fallback_html = _render_archetype_html_report(m, arch, tpl_key, src_type, policy, custom_prompt=effective_custom)
+            return fallback_html, arch, f"template-fallback:{str(e_ff)[:120]}"
+
+    # Default reliable path: Survey uses dedicated L1->L2->L3 JSON->template engine
+    if arch.get("key") == "survey" and SURVEY_TEMPLATE_PATH.is_file() and _has_llm_configured(cfg):
+        html_doc = _generate_survey_html_via_json(m, tpl_key, arch, src_type, policy, cfg)
+        html_doc = _extract_html_document(html_doc, transcript_source=src_type)
+        return html_doc, arch, "template"
+
+    # Other 5 archetypes: ensure report_data exists (extract once if missing & LLM configured), then render via unified shell + archetype module
+    rd = m.get("report_data") if isinstance(m.get("report_data"), dict) else {}
+    has_arch_data = bool(rd and any(k != "open_questions" and rd.get(k) for k in rd))
+    if not has_arch_data and _has_llm_configured(cfg):
+        summary_md = (m.get("summaries") or {}).get(tpl_key) or next(iter((m.get("summaries") or {}).values()), "")
+        if summary_md or m.get("segments"):
+            norm, _, _ = _extract_structured_data(m, summary_md, arch, src_type, cfg)
+            if isinstance(norm.get("report_data"), dict) and norm["report_data"]:
+                m["report_data"] = norm["report_data"]
+            if not m.get("action_items") and norm.get("action_items"):
+                m["action_items"] = norm["action_items"]
+            if not m.get("abstract") and norm.get("abstract"):
+                m["abstract"] = norm["abstract"]
+    html_doc = _render_archetype_html_report(m, arch, tpl_key, src_type, policy, custom_prompt=effective_custom)
+    return html_doc, arch, "template"
 
 
 def _run_generate_html_worker(
@@ -6837,6 +7690,7 @@ def _run_generate_html_worker(
     want_ai: bool,
     req_custom: str,
     req_archetype: str = "",
+    ai_freeform: bool = False,
 ) -> Dict[str, Any]:
     try:
         m = load_meeting(meeting_id)
@@ -6853,12 +7707,18 @@ def _run_generate_html_worker(
 
         if want_ai and _has_llm_configured():
             try:
-                report_html, arch = generate_ai_html_report(m, tpl_key, custom_prompt=req_custom, archetype_override=req_archetype)
+                report_html, arch, raw_mode = generate_ai_html_report(
+                    m, tpl_key, custom_prompt=req_custom, archetype_override=req_archetype, ai_freeform=ai_freeform
+                )
                 safe_title = re.sub(r'[\\/:*?"<>|\s]+', "_", (m.get("title") or "会议纪要").strip()).strip("_")[:48] or "会议纪要"
                 report_name = f"{safe_title}-{arch['report_suffix']}.html"
-                gen_mode = "ai-skill"
+                if raw_mode.startswith("template-fallback:"):
+                    gen_mode = "template"
+                    fallback_reason = f"AI 自由排版失败，已自动回退到「{arch['name']}」标准模板（{raw_mode.split(':', 1)[1]}）"
+                else:
+                    gen_mode = raw_mode
             except Exception as e:
-                print(f"[generate-html] AI skill generation failed, falling back to static HTML: {e}")
+                print(f"[generate-html] template/AI generation failed, falling back to static HTML: {e}")
                 fallback_reason = str(e)[:220]
                 report_html = _extract_html_document(_build_static_fallback_html(m, tpl_key), transcript_source=src_type)
                 report_name = "会议纪要报告.html"
@@ -6866,11 +7726,14 @@ def _run_generate_html_worker(
         else:
             if want_ai and not _has_llm_configured():
                 fallback_reason = "尚未配置可用模型 API"
-            report_html = _extract_html_document(_build_static_fallback_html(m, tpl_key), transcript_source=src_type)
+            report_html = _render_archetype_html_report(m, arch, tpl_key, src_type, _anchor_policy(src_type), custom_prompt=req_custom)
+            gen_mode = "template" if REPORT_SHELL_PATH.is_file() else "offline-fallback"
 
         if _is_job_cancelled(meeting_id):
             return load_meeting(meeting_id)
         latest = load_meeting(meeting_id)
+        if isinstance(m.get("report_data"), dict) and m["report_data"]:
+            latest["report_data"] = m["report_data"]
         latest["archetype"] = arch["key"]
         latest["archetype_reason"] = arch.get("route_reason", "")
         enforce_v2_quality_gates(latest, html_text=report_html)
@@ -6889,11 +7752,18 @@ def _run_generate_html_worker(
         resp = dict(latest)
         if fallback_reason:
             resp["html_fallback_reason"] = fallback_reason
+        stage_msg = (
+            f"交互式 HTML 报告已生成（{arch['name']}模板）"
+            if gen_mode == "template"
+            else ("交互式 HTML 报告已生成（AI 自由排版）" if gen_mode == "ai-freeform" else f"已回退静态 HTML：{fallback_reason}")
+        )
+        if fallback_reason and gen_mode == "template":
+            stage_msg = fallback_reason
         _finish_meeting_job(
             meeting_id,
             status="completed",
             progress=100,
-            stage="交互式 HTML 报告已生成" if gen_mode == "ai-skill" else f"已回退静态 HTML：{fallback_reason}",
+            stage=stage_msg,
             result_meeting=resp,
         )
         return resp
@@ -6906,10 +7776,11 @@ def _run_generate_html_worker(
 def api_generate_meeting_html(meeting_id: str, body: Optional[GenerateHtmlRequest] = None):
     """Generate a standalone offline HTML report inside html_bundle/ in background-safe worker."""
     m = load_meeting(meeting_id)
-    tpl_key = (body.template_key if body and body.template_key else None) or m.get("active_template", "efficient")
+    tpl_key = (body.template_key if body and body.template_key else None) or m.get("active_template") or "auto"
     want_ai = (body.use_ai if body is not None else True)
     req_custom = (body.custom_prompt or "") if body is not None else ""
     req_archetype = (body.archetype or "").strip().lower() if body is not None else ""
+    req_freeform = bool(body.ai_freeform) if body is not None else False
     if body is not None and body.archetype is not None:
         m["preferred_html_archetype"] = "" if req_archetype in ("", "auto") else (req_archetype if req_archetype in ARCHETYPE_BY_KEY else m.get("preferred_html_archetype", ""))
         save_meeting(meeting_id, m)
@@ -6919,11 +7790,11 @@ def api_generate_meeting_html(meeting_id: str, body: Optional[GenerateHtmlReques
     _start_meeting_job(
         meeting_id,
         "generate_html",
-        f"正在调用 {active_mdl or '大模型'} 按「{arch_preview['name']}」生成 HTML 报告..." if want_ai else "正在打包离线 HTML 报告...",
+        f"正在按「{arch_preview['name']}」生成离线交互 HTML 报告..." if want_ai else "正在打包离线 HTML 报告...",
         progress=20,
         model=active_mdl,
     )
-    fut = _bg_executor.submit(_run_generate_html_worker, meeting_id, tpl_key, want_ai, req_custom, req_archetype)
+    fut = _bg_executor.submit(_run_generate_html_worker, meeting_id, tpl_key, want_ai, req_custom, req_archetype, req_freeform)
     if run_bg:
         return {"ok": True, "started": True, "active_job": _public_job_view(meeting_id)}
     return fut.result()
@@ -7184,7 +8055,7 @@ def api_retranscribe_meeting(meeting_id: str, background_tasks: BackgroundTasks,
 
 # ---- AI Analysis & Chat APIs ----
 class AnalyzeRequest(BaseModel):
-    template_key: str = "efficient"
+    template_key: str = "auto"
     custom_prompt: Optional[str] = None
 
 
@@ -7236,13 +8107,10 @@ def api_analyze_meeting(meeting_id: str, body: AnalyzeRequest):
 
 @app.post("/api/meetings/{meeting_id}/analyze/stream")
 def api_analyze_meeting_stream(meeting_id: str, body: AnalyzeRequest):
-    """Stream Markdown minutes generation in real time enforcing v2.0 skill rules (with optional user custom design prompt), then extract structured metadata."""
+    """Stream Markdown minutes generation in real time using step-scoped skill cards, then extract structured metadata & mindmap."""
     m = load_meeting(meeting_id)
-    arch = detect_meeting_archetype((m.get("title") or "").strip(), m.get("category", ""), m.get("segments"))
+    arch, tpl_key, tpl = _resolve_minutes_template(m, body.template_key or "auto")
     src_type = _resolve_transcript_source(m)
-    policy = _anchor_policy(src_type)
-    tpl_key = body.template_key if (body.template_key in TEMPLATES) else arch["key"]
-    tpl = TEMPLATES.get(tpl_key, TEMPLATES[arch["key"]])
     cfg = load_config()
     effective_custom = (body.custom_prompt or "").strip() or (cfg.get("custom_prompt") or "").strip()
 
@@ -7253,6 +8121,7 @@ def api_analyze_meeting_stream(meeting_id: str, body: AnalyzeRequest):
         m["archetype"] = arch["key"]
         m["archetype_reason"] = arch.get("route_reason", "")
         m["transcript_source"] = src_type
+        m["mindmap_mode"] = "simplified"
         if analysis.get("abstract"):
             m["abstract"] = analysis["abstract"]
         if analysis.get("chapters"):
@@ -7275,41 +8144,7 @@ def api_analyze_meeting_stream(meeting_id: str, body: AnalyzeRequest):
     if not transcript_text:
         raise HTTPException(status_code=400, detail="当前记录暂无可供分析的转写、文档或笔记内容")
 
-    has_time_axis = src_type != "plain_text"
-    anchor_rule = (
-        f"锚点等级：{policy['tier']}（来源 {src_type}）。关键结论、痛点与拍板决议必须在句尾标注 {policy['format']} 以便溯源。"
-        if has_time_axis
-        else "锚点等级：无轴（plain_text）。严禁在纪要中出现任何 [MM:SS] 或 ≈[MM:SS] 时间戳，统一用「段 N」引用原文。"
-    )
-    skill_block = _skill_directive_block()
-    sys_content = (
-        "你是一位资深的中文企业会议纪要与管理咨询分析专家。请严格遵循工作台内置的「meeting-recording-analysis v2.0」技能规范，"
-        "直接输出结构清晰、信息高密度的 Markdown 格式纪要（无需 JSON，直接输出 Markdown 正文）。"
-        + anchor_rule
-        + "严禁编造未出现的金额、日期、人名、科目编码或操作步骤，不确定项一律写入文末「待确认清单」。"
-    )
-    if effective_custom:
-        sys_content += "\n若用户提供了【用户自定义设计要求】，在遵守不编造实体与诚实时间轴底线的前提下，优先按用户自定义要求调整结构、章节、语气与侧重点；未提供时严格按内置 v2.0 模版生成。"
-    sys_content += skill_block
-
-    custom_block = (
-        f"\n【用户自定义设计要求（在遵守安全底线的前提下优先满足）】\n{effective_custom}\n"
-        if effective_custom
-        else ""
-    )
-    md_messages = [
-        {"role": "system", "content": sys_content},
-        {
-            "role": "user",
-            "content": (
-                f"【标题】{m.get('title', '')}\n"
-                f"【v2.0 原型路由】{arch['key']}（{arch['name']}；依据：{arch.get('route_reason', '')}）\n"
-                f"【纪要重点】{arch['minutes_focus']}\n"
-                f"【模板要求：{tpl['name']}】{tpl['prompt']}{custom_block}\n\n"
-                f"【资料与笔记】\n{transcript_text}"
-            ),
-        },
-    ]
+    md_messages = _build_minutes_messages(m, arch, tpl, src_type, effective_custom, transcript_text)
 
     def _event_stream() -> Iterator[str]:
         parts: List[str] = []
@@ -7346,14 +8181,28 @@ def api_analyze_meeting_stream(meeting_id: str, body: AnalyzeRequest):
         parts_local: List[str] = []
         cond = job["cond"]
         try:
-            for chunk in call_llm_stream(md_messages, cfg=cfg, max_tokens=4096):
-                if _is_job_cancelled(meeting_id):
-                    return
-                if chunk:
-                    parts_local.append(chunk)
-                    with cond:
-                        job["stream_chunks"].append(chunk)
-                        cond.notify_all()
+            stream_err: Optional[Exception] = None
+            for effort in (None, "low"):
+                parts_local = []
+                try:
+                    for chunk in call_llm_stream(md_messages, cfg=cfg, max_tokens=8192, reasoning_effort=effort):
+                        if _is_job_cancelled(meeting_id):
+                            return
+                        if chunk:
+                            parts_local.append(chunk)
+                            with cond:
+                                job["stream_chunks"].append(chunk)
+                                cond.notify_all()
+                    if "".join(parts_local).strip():
+                        stream_err = None
+                        break
+                except Exception as e_st:
+                    stream_err = e_st
+                    if parts_local or effort == "low":
+                        raise
+                    print(f"[analyze-stream] retry with reasoning_effort=low after: {e_st}", file=sys.stderr, flush=True)
+            if stream_err:
+                raise stream_err
             summary_md = "".join(parts_local).strip()
             if not summary_md:
                 _finish_meeting_job(meeting_id, status="error", progress=100, stage="模型未返回有效纪要内容", error="模型未返回有效纪要内容")
@@ -7372,57 +8221,42 @@ def api_analyze_meeting_stream(meeting_id: str, body: AnalyzeRequest):
             _update_meeting_job(
                 meeting_id,
                 progress=78,
-                stage=f"按 SKILL v2.0 调用 {active_mdl or '大模型'} 提取摘要、待办与思维导图...",
+                stage=f"按 {arch['name']} 规则卡提取摘要、待办、思维导图与报告数据...",
                 step_updates={"minutes": "done", "struct": "running"},
             )
-            try:
-                struct_prompt = [
-                    {
-                        "role": "system",
-                        "content": (
-                            "请严格按 meeting-recording-analysis v2.0 规范提取摘要、待办列表与树状思维导图 JSON："
-                            "1. action_items 中 owner 和 deadline 严禁留空，未提及填「待定」；"
-                            "2. mindmap 深度 <= 4 层、一级分支 3–5 个、叶节点 <= 60；"
-                            "3. 只返回合法 JSON 对象。"
-                            + _skill_directive_block()
-                        ),
-                    },
-                    {
-                        "role": "user",
-                        "content": (
-                            f"【推荐思维导图一级骨架】{arch['mindmap_skeleton']}\n"
-                            f"【会议纪要】\n{summary_md[:12000]}\n\n"
-                            "请返回 JSON：\n"
-                            '{"abstract":"80-120字精华摘要","action_items":[{"task":"具体事项","owner":"负责人（未提及填待定）","deadline":"时间（未提及填待定）","priority":"高/中/低","done":false}],'
-                            '"mindmap":{"title":"主题","children":[{"title":"一级分支","children":[{"title":"要点"}]}]}}'
-                        ),
-                    },
-                ]
-                raw_json = call_llm(struct_prompt, cfg=cfg, temperature=0.15, max_tokens=2048, json_mode=True)
-                parsed = _extract_json_block(raw_json)
-                latest = load_meeting(meeting_id)
-                latest.setdefault("summaries", {})[tpl_key] = summary_md
-                if parsed.get("abstract"):
-                    latest["abstract"] = str(parsed["abstract"]).strip()
-                if isinstance(parsed.get("mindmap"), dict) and parsed["mindmap"].get("children"):
-                    latest["mindmap"] = _normalize_mindmap(parsed["mindmap"], latest.get("title", ""))
-                new_acts = parsed.get("action_items") or []
-                if isinstance(new_acts, list) and new_acts:
-                    old_acts = latest.get("action_items") or []
-                    if any(isinstance(it, dict) and it.get("done") for it in old_acts):
-                        existing_keys = {re.sub(r"\s+", "", str(it.get("task", ""))) for it in old_acts if isinstance(it, dict)}
-                        merged = list(old_acts)
-                        for it in new_acts:
-                            if isinstance(it, dict):
-                                k = re.sub(r"\s+", "", str(it.get("task", "")))
-                                if k and k not in existing_keys:
-                                    merged.append(it)
-                                    existing_keys.add(k)
-                        latest["action_items"] = merged
-                    else:
-                        latest["action_items"] = new_acts
-            except Exception:
-                pass
+            norm, mindmap_mode, struct_err = _extract_structured_data(latest, summary_md, arch, src_type, cfg)
+            latest = load_meeting(meeting_id)
+            latest.setdefault("summaries", {})[tpl_key] = summary_md
+            if norm.get("abstract"):
+                latest["abstract"] = norm["abstract"]
+            if norm.get("chapters"):
+                latest["chapters"] = norm["chapters"]
+            if norm.get("tags") and not latest.get("tags"):
+                latest["tags"] = norm["tags"]
+            if norm.get("mindmap"):
+                latest["mindmap"] = norm["mindmap"]
+            latest["mindmap_mode"] = mindmap_mode
+            if struct_err:
+                latest["struct_error"] = struct_err
+            else:
+                latest.pop("struct_error", None)
+            if isinstance(norm.get("report_data"), dict):
+                latest["report_data"] = norm["report_data"]
+            new_acts = norm.get("action_items") or []
+            if isinstance(new_acts, list) and new_acts:
+                old_acts = latest.get("action_items") or []
+                if any(isinstance(it, dict) and it.get("done") for it in old_acts):
+                    existing_keys = {re.sub(r"\s+", "", str(it.get("task", ""))) for it in old_acts if isinstance(it, dict)}
+                    merged = list(old_acts)
+                    for it in new_acts:
+                        if isinstance(it, dict):
+                            k = re.sub(r"\s+", "", str(it.get("task", "")))
+                            if k and k not in existing_keys:
+                                merged.append(it)
+                                existing_keys.add(k)
+                    latest["action_items"] = merged
+                else:
+                    latest["action_items"] = new_acts
 
             enforce_v2_quality_gates(latest)
             save_meeting(meeting_id, latest)
@@ -7442,9 +8276,10 @@ def api_analyze_meeting_stream(meeting_id: str, body: AnalyzeRequest):
                 bundle_dir.mkdir(parents=True, exist_ok=True)
                 safe_title = re.sub(r'[\\/:*?"<>|\s]+', "_", (latest.get("title") or "会议纪要").strip()).strip("_")[:48] or "会议纪要"
                 try:
-                    report_html, arch_h = generate_ai_html_report(latest, tpl_key, custom_prompt=effective_custom)
+                    report_html, arch_h, gen_mode = generate_ai_html_report(latest, tpl_key, custom_prompt=effective_custom)
                     report_name = f"{safe_title}-{arch_h['report_suffix']}.html"
-                    gen_mode = "ai-skill"
+                    if gen_mode.startswith("template-fallback:"):
+                        gen_mode = "template"
                 except Exception as html_err:
                     print(f"[analyze-auto-html warn] {html_err}", file=sys.stderr, flush=True)
                     report_html = _extract_html_document(_build_static_fallback_html(latest, tpl_key), transcript_source=src_type)
@@ -7540,7 +8375,7 @@ def api_analyze_section(meeting_id: str, body: AnalyzeSectionRequest):
         "2) 只输出这一小节的内容，不要输出其他小节、不要输出整篇结构、不要输出开头结语；"
         "3) 信息高密度、结论先行；4) 严禁编造未出现的金额、日期、人名、科目编码或操作步骤，不确定项写入该小节内的「待确认」点。"
         + anchor_rule
-        + _skill_directive_block()
+        + _skill_cards("minutes", arch["key"])
     )
     custom_block = (
         f"\n【用户自定义要求（在安全底线前提下优先满足）】\n{body.custom_prompt.strip()}\n"
@@ -7564,7 +8399,7 @@ def api_analyze_section(meeting_id: str, body: AnalyzeSectionRequest):
     def _section_stream() -> Iterator[str]:
         parts: List[str] = []
         try:
-            for chunk in call_llm_stream(messages, cfg=cfg, max_tokens=2048):
+            for chunk in call_llm_stream(messages, cfg=cfg, max_tokens=4096):
                 if chunk:
                     parts.append(chunk)
                     yield f"data: {json.dumps({'type': 'delta', 'content': chunk}, ensure_ascii=False)}\n\n"

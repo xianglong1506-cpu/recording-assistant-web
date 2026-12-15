@@ -1319,6 +1319,13 @@ function _fillConfigFormFromProfile(prof) {
   document.getElementById('cfg-whisper').value = appConfig.whisper_model || 'large-v3-turbo';
   const customPromptEl = document.getElementById('cfg-custom-prompt');
   if (customPromptEl) customPromptEl.value = appConfig.custom_prompt || '';
+  const glossaryEl = document.getElementById('cfg-glossary');
+  if (glossaryEl) {
+    const gList = Array.isArray(appConfig.glossary) ? appConfig.glossary : [];
+    glossaryEl.value = gList.join('\n');
+  }
+  const proofreadEl = document.getElementById('cfg-asr-proofread');
+  if (proofreadEl) proofreadEl.checked = appConfig.asr_proofread !== false;
 
   const resEl = document.getElementById('cfg-test-result');
   resEl.textContent = '';
@@ -1478,6 +1485,11 @@ async function saveApiConfig() {
     body: JSON.stringify({
       whisper_model: document.getElementById('cfg-whisper').value,
       custom_prompt: (document.getElementById('cfg-custom-prompt')?.value || '').trim(),
+      glossary: (document.getElementById('cfg-glossary')?.value || '')
+        .split(/[\n,，、]+/)
+        .map(s => s.trim())
+        .filter(Boolean),
+      asr_proofread: document.getElementById('cfg-asr-proofread') ? Boolean(document.getElementById('cfg-asr-proofread').checked) : true,
     }),
   });
   await loadConfig();
@@ -3866,11 +3878,15 @@ function openDetailHtmlFullscreen() {
 
 async function generateMeetingHtmlWithCustomPrompt() {
   if (!currentMeeting) return;
-  const promptText = await _openUiDialog({
-    title: '自定义 HTML 报告排版与交互',
+  const result = await _openUiDialog({
+    title: '自定义 HTML 报告排版与侧重',
     bodyHtml: `
-      <div class="ui-dialog-sub">用自然语言描述你想让大模型如何调整这份 HTML 报告的布局、视觉风格或重点模块；留空将按内置 v2.0 模版生成（仍自动遵守零外链与无内嵌导图规范）：</div>
-      <textarea id="ui-custom-html-prompt" class="cfg-input" rows="4" style="resize:vertical;min-height:96px;line-height:1.5;font-family:inherit;" placeholder="例如：采用深蓝金融高管风格、首屏放 KPI 指标卡和风险红绿灯矩阵、把痛点按财务/IT/业务三栏对比展示...">${escapeHtml(appConfig.custom_prompt || '')}</textarea>
+      <div class="ui-dialog-sub">默认仍在内置 6 原型标准模板内按你的要求调整侧重、模块顺序或配色主题（如「待办优先」「商务灰」「暖色主题」），确保稳定零截断：</div>
+      <textarea id="ui-custom-html-prompt" class="cfg-input" rows="4" style="resize:vertical;min-height:96px;line-height:1.5;font-family:inherit;" placeholder="例如：待办优先、采用商务灰主题、突出成本与风险要点...">${escapeHtml(appConfig.custom_prompt || '')}</textarea>
+      <label style="display:flex;align-items:center;gap:8px;margin-top:10px;font-size:12.5px;color:var(--text-secondary);cursor:pointer;">
+        <input type="checkbox" id="ui-html-ai-freeform" />
+        <span>实验：由 AI 自由排版（不套标准模板；若生成失败将自动回退到标准模板并提示）</span>
+      </label>
     `,
     footerHtml: `
       <button type="button" class="cfg-btn-cancel" onclick="closeUiDialog(null)">取消</button>
@@ -3878,16 +3894,17 @@ async function generateMeetingHtmlWithCustomPrompt() {
     `,
     onOpen: () => {
       const ta = document.getElementById('ui-custom-html-prompt');
+      const ff = document.getElementById('ui-html-ai-freeform');
       const okBtn = document.getElementById('ui-custom-html-ok');
-      if (okBtn) okBtn.onclick = () => closeUiDialog(ta ? ta.value.trim() : '');
+      if (okBtn) okBtn.onclick = () => closeUiDialog({ prompt: ta ? ta.value.trim() : '', freeform: Boolean(ff && ff.checked) });
       if (ta) ta.focus();
     },
   });
-  if (promptText === null) return;
-  await generateMeetingHtml(promptText);
+  if (result === null) return;
+  await generateMeetingHtml(result.prompt || '', Boolean(result.freeform));
 }
 
-async function generateMeetingHtml(customPrompt = '') {
+async function generateMeetingHtml(customPrompt = '', aiFreeform = false) {
   if (!currentMeeting) return;
   const btn = document.getElementById('btn-gen-html');
   if (btn) { btn.disabled = true; btn.textContent = '⏳ 后台生成中...'; }
@@ -3896,9 +3913,10 @@ async function generateMeetingHtml(customPrompt = '') {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        template_key: activeTemplateKey || 'efficient',
+        template_key: activeTemplateKey || 'auto',
         custom_prompt: customPrompt || '',
         archetype: (document.getElementById('detail-html-archetype')?.value || 'auto'),
+        ai_freeform: Boolean(aiFreeform),
         background: true,
       }),
     });
@@ -4458,7 +4476,7 @@ function renderTemplatePills() {
   const summaries = currentMeeting.summaries || {};
   const generatedKeys = Object.keys(summaries).filter(k => summaries[k]);
   if (!generatedKeys.length) {
-    generatedKeys.push(activeTemplateKey || 'efficient');
+    generatedKeys.push(activeTemplateKey || currentMeeting.archetype || 'meeting');
   } else if (!generatedKeys.includes(activeTemplateKey)) {
     activeTemplateKey = generatedKeys[0];
   }
@@ -4470,7 +4488,21 @@ function renderTemplatePills() {
   }).join('') + `<button type="button" class="tpl-pill" title="叠加新模板视角（不覆盖已有纪要）" onclick="toggleAddTemplateMenu(event)">＋</button>`;
 
   const menu = document.getElementById('tpl-add-menu');
-  menu.innerHTML = Object.entries(tplMap).map(([k, info]) => {
+  const autoItem = `
+    <div class="tpl-add-item" data-tpl="auto" onclick="addAndGenerateTemplate('auto')">
+      <div style="display:flex;align-items:center;justify-content:space-between;font-weight:600;">
+        <span>自动（按标题匹配 6 原型）</span>
+        <span style="font-size:11px;color:var(--accent);">推荐</span>
+      </div>
+      <small>根据会议标题自动路由调研/例会/培训/评审/沟通/底稿原型</small>
+    </div>
+  `;
+  const v2Keys = ['survey', 'meeting', 'comm', 'training', 'review', 'workpaper'];
+  const orderedEntries = [
+    ...v2Keys.filter(k => tplMap[k]).map(k => [k, tplMap[k]]),
+    ...Object.entries(tplMap).filter(([k]) => !v2Keys.includes(k)),
+  ];
+  menu.innerHTML = autoItem + orderedEntries.map(([k, info]) => {
     const exists = Boolean(summaries[k]);
     return `
       <div class="tpl-add-item" data-tpl="${escapeHtml(k)}" onclick="addAndGenerateTemplate(this.dataset.tpl)">
@@ -4551,11 +4583,15 @@ function renderTranscript() {
       const re = new RegExp(`(${q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi');
       textHtml = textHtml.replace(re, '<mark>$1</mark>');
     }
+    const rawBadge = (seg.raw_text && seg.raw_text !== seg.text)
+      ? `<span class="seg-proofread-tag" title="校对前原文：${escapeHtml(seg.raw_text)}">已校对</span>`
+      : '';
+    const failCls = seg.asr_failed ? ' seg-failed' : '';
     return `
-      <div class="seg-item" data-id="${escapeHtml(seg.id)}" data-start="${seg.start}" data-end="${seg.end}" onclick="jumpToSegment(${seg.start})">
+      <div class="seg-item${failCls}" data-id="${escapeHtml(seg.id)}" data-start="${seg.start}" data-end="${seg.end}" onclick="jumpToSegment(${seg.start})">
         <div class="seg-head">
           <span class="speaker-label" style="color:${color};" data-spk="${escapeHtml(spkKey)}" title="点击全局批量修改此说话人名称" onclick="event.stopPropagation();openSpeakerModal(this.dataset.spk)">${escapeHtml(spkName)}</span>
-          <span class="seg-ts">${formatTs(seg.start)}</span>
+          <span class="seg-ts">${formatTs(seg.start)}</span>${rawBadge}
           <span class="seg-actions" onclick="event.stopPropagation()">
             <button type="button" class="seg-action-btn" title="仅修改这一段的说话人" onclick="openSingleSegmentSpeakerPrompt('${escapeHtml(seg.id)}')">${svgIcon('user', 'ui-ico xs')} 换说话人</button>
             <button type="button" class="seg-action-btn" title="原地修改这段文字" onclick="startEditSegmentText('${escapeHtml(seg.id)}')">${svgIcon('edit', 'ui-ico xs')} 编辑</button>
@@ -4994,7 +5030,7 @@ async function runAiAnalyze(overrideTpl, customPrompt = '') {
     showToast('已停止生成纪要');
     return;
   }
-  const tpl = overrideTpl || activeTemplateKey || 'efficient';
+  const tpl = overrideTpl || (activeTemplateKey && !['efficient', 'interview', 'action'].includes(activeTemplateKey) ? activeTemplateKey : 'auto');
   analyzeAbortCtrl = new AbortController();
   if (btn) btn.textContent = '■ 停止生成';
 
@@ -5040,7 +5076,7 @@ async function runAiAnalyze(overrideTpl, customPrompt = '') {
     });
     if (doneMeeting) {
       currentMeeting = doneMeeting;
-      activeTemplateKey = tpl;
+      activeTemplateKey = doneMeeting.active_template || tpl;
       _syncMeetingInIndex(currentMeeting);
       renderDetailHeader();
       renderTemplatePills();
@@ -5048,7 +5084,11 @@ async function runAiAnalyze(overrideTpl, customPrompt = '') {
       renderSummaryAndActions();
       renderMindmap();
       renderDetailHtmlTab();
-      showToast('✨ AI 纪要、思维导图与 HTML 报告已同步更新');
+      if (doneMeeting.struct_error) {
+        showToast('纪要已生成，但导图/待办提取异常（已用简化版导图兜底）：' + doneMeeting.struct_error, 5500);
+      } else {
+        showToast('✨ AI 纪要、思维导图与 HTML 报告已同步更新');
+      }
     }
   } catch (e) {
     if (e.name === 'AbortError') {
@@ -5639,6 +5679,17 @@ function setMmLayout(mode) {
 function renderMindmap() {
   const svg = document.getElementById('mindmap-svg');
   if (!svg || !currentMeeting) return;
+  const simpBanner = document.getElementById('mm-simplified-banner');
+  if (simpBanner) {
+    const isSimplified = currentMeeting.mindmap_mode === 'simplified';
+    simpBanner.classList.toggle('hidden', !isSimplified);
+    const simpText = document.getElementById('mm-simplified-text');
+    if (simpText && isSimplified) {
+      simpText.textContent = currentMeeting.struct_error
+        ? `当前导图为简化版（${currentMeeting.struct_error}），可重新生成完整导图。`
+        : '当前思维导图为简化版，可重新生成完整导图。';
+    }
+  }
   document.getElementById('btn-mm-layout-bi')?.classList.toggle('active', mmLayoutMode === 'bidirectional');
   document.getElementById('btn-mm-layout-right')?.classList.toggle('active', mmLayoutMode === 'right');
 

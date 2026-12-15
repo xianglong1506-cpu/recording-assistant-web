@@ -37,6 +37,11 @@ $ /Users/longxiang/.gemini/users/user1/meeting-tools-venv/bin/python -m py_compi
 30. **双端 CI 构建优化 & 本机端侧助手编译（`.github/workflows/build-web.yml`）**：
     - `macos-15` 调为 `macos-latest` 减少排队超时；Release 资产改为标准英文 `RecordingAssistant-Mac.zip` 与 `RecordingAssistant-Windows.zip`；Windows 校验补充检查无黑框与桌面图标脚本；
     - 本机已重新编译签名 `会议纪要工作台.app/Contents/MacOS/mac_speech_helper`（未被 Git 追踪），恢复本机 `system_speech_available: true`；6 项本地自动化单元测试全部通过。
+31. **v1.0.4 AI 质量与技能执行全链路重构（`server.py` / `skills/` / `static/` / `scripts/test_ai_pipeline.py`）**：
+    - 拆分 9 张精简技能规则卡按步骤注入（取代整份 17KB `SKILL.md`），修复 `GLM-5.3-Flash` 思考额度耗尽（支持 `reasoning_effort="low"` 与 400 自动回退、流式空正文检测重试）；
+    - 重构纪要流式与结构化提取为统一两步管线，默认 `template_key="auto"` 激活 6 原型路由，移除导图静默吞错（失败重试 1 次后机械降级并在前端显式提示）；
+    - 新增统一离线报告外壳 `report_shell.html` + 6 原型交互模板渲染器（自定义排版默认调主题/顺序，另设「实验：AI 自由排版」开关失败回退模板）；
+    - 升级云端转写为静音点 20–30 秒重编码切片 + 单片容错隔离 + 专业词库与大模型校对（保留 `raw_text` 悬停对照）+ 诚实 `chunk_estimated` 时间轴；离线单测 `scripts/test_ai_pipeline.py` 全部通过。
 
 ## 当前真实状态（截至 2026-12-14 本地 v1.0.4 开发版）
 
