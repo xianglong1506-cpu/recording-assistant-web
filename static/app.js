@@ -1116,13 +1116,21 @@ function onCfgModelSelectChange(val) {
   fetchModelQuota();
 }
 
+function switchCfgTab(tabId = 'model') {
+  const valid = ['model', 'tuning', 'system'].includes(tabId) ? tabId : 'model';
+  ['model', 'tuning', 'system'].forEach(k => {
+    const pane = document.getElementById(`cfg-pane-${k}`);
+    if (pane) pane.classList.toggle('hidden', k !== valid);
+  });
+  document.querySelectorAll('#cfg-tabs-bar .cfg-tab-btn').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.cfgTab === valid);
+  });
+  const formCol = document.getElementById('cfg-form-col');
+  if (formCol) formCol.scrollTop = 0;
+}
+
 function toggleCfgAdvanced(forceOpen) {
-  const panel = document.getElementById('cfg-advanced-panel');
-  const arrow = document.getElementById('cfg-adv-arrow');
-  if (!panel) return;
-  const open = typeof forceOpen === 'boolean' ? forceOpen : panel.classList.contains('hidden');
-  panel.classList.toggle('hidden', !open);
-  if (arrow) arrow.style.transform = open ? 'rotate(180deg)' : '';
+  if (forceOpen === true) switchCfgTab('system');
 }
 
 function toggleApiKeyVisibility() {
@@ -1346,7 +1354,7 @@ function _fillConfigFormFromProfile(prof) {
   const saveBtn = document.getElementById('btn-cfg-save');
   if (saveBtn) saveBtn.textContent = isNew ? '添加并启用' : '保存并启用';
 
-  toggleCfgAdvanced(providerId === 'custom' || providerId === 'ollama' || Boolean(appConfig.custom_prompt));
+  switchCfgTab('model');
   fetchModelQuota();
 }
 
@@ -1415,7 +1423,9 @@ function applyProviderPreset(val) {
   _populateModelSelector(val, p.model || '');
   const curProf = editingProfileId ? modelProfiles.find(x => x.id === editingProfileId) : null;
   _refreshProviderKeyHint(val, curProf && curProf.provider === val ? curProf : null);
-  toggleCfgAdvanced(val === 'custom' || val === 'ollama');
+  if (val === 'custom' || val === 'ollama') {
+    showToast('已切换为自定义接口，可在「备份与系统」页签填写 API Base URL', 2800);
+  }
   const resEl = document.getElementById('cfg-test-result');
   if (resEl) { resEl.textContent = ''; resEl.className = 'cfg-test-result'; }
   fetchModelQuota();
@@ -3373,15 +3383,30 @@ async function deleteMeetingById(mid) {
   showToast('已删除记录');
 }
 
+let homeTagsExpanded = false;
+
+function toggleHomeTagsExpanded() {
+  homeTagsExpanded = !homeTagsExpanded;
+  renderHomeFilters();
+}
+
 function renderHomeFilters() {
   const tagSet = new Set();
   allMeetingsIndex.forEach(m => (m.tags || []).forEach(t => tagSet.add(t)));
   const tagWrap = document.getElementById('home-tag-pills');
   if (!tagWrap) return;
   if (tagSet.size === 0) { tagWrap.innerHTML = ''; return; }
-  tagWrap.innerHTML = Array.from(tagSet).slice(0, 12).map(t => `
+  const allTags = Array.from(tagSet).slice(0, 18);
+  const limit = 6;
+  const needToggle = allTags.length > limit;
+  const visibleTags = (homeTagsExpanded || !needToggle) ? allTags : allTags.slice(0, limit);
+  const pillsHtml = visibleTags.map(t => `
     <button class="pill ${activeTag === t ? 'active' : ''}" style="font-size:11.5px;padding:4px 10px;" data-tag="${escapeHtml(t)}" onclick="toggleTagFilter(this.dataset.tag)"># ${escapeHtml(t)}</button>
   `).join('');
+  const toggleBtn = needToggle
+    ? `<button type="button" class="pill tag-toggle-pill" onclick="toggleHomeTagsExpanded()">${homeTagsExpanded ? '收起标签' : `展开全部 (${allTags.length})`}</button>`
+    : '';
+  tagWrap.innerHTML = pillsHtml + toggleBtn;
 }
 
 function toggleTagFilter(t) {
