@@ -1077,6 +1077,18 @@
             <input id="cfg-baseurl" class="cfg-input" placeholder="open.bigmodel.cn/api/paas/v4" />
           </div>
           <div class="cfg-field">
+            <label class="cfg-label" for="cfg-network-mode">网络与代理模式（解决公司内网 / Windows 代理拦截）</label>
+            <div class="cfg-select-native-wrap">
+              <select id="cfg-network-mode" class="cfg-select-native" onchange="onNetworkModeChange()">
+                <option value="auto">自动（默认：代理异常时自动绕过系统代理直连）</option>
+                <option value="direct">强制直连（忽略 Windows / macOS 系统代理）</option>
+                <option value="proxy">手动指定代理地址</option>
+              </select>
+              <svg class="cfg-select-arrow" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+            </div>
+            <input id="cfg-proxy-url" class="cfg-input hidden" style="margin-top:8px;" placeholder="例如：http://127.0.0.1:7890" />
+          </div>
+          <div class="cfg-field">
             <label class="cfg-label" for="cfg-whisper">默认本地转写模型</label>
             <div class="cfg-select-native-wrap">
               <select id="cfg-whisper" class="cfg-select-native">
@@ -1097,15 +1109,17 @@
           </div>
           <div id="desktop-app-controls" class="cfg-field hidden" style="margin-top:12px;margin-bottom:0;padding-top:10px;border-top:1px solid var(--border-soft);">
             <div class="cfg-label-row" style="margin-bottom:4px;">
-              <label class="cfg-label"><span id="app-update-section-label">版本与数据目录</span> <span id="desktop-app-version" class="cfg-key-hint">v1.0.5</span></label>
+              <label class="cfg-label"><span id="app-update-section-label">版本与数据目录</span> <span id="desktop-app-version" class="cfg-key-hint">v1.0.6</span></label>
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                 <button type="button" class="cfg-quota-btn" id="btn-open-desktop-data-dir" onclick="openDesktopDataDir()">打开数据目录</button>
                 <button type="button" class="cfg-quota-btn" id="btn-safe-restart" onclick="restartLocalServer()">安全重启服务</button>
                 <button type="button" class="cfg-quota-btn danger" id="btn-safe-shutdown" onclick="shutdownLocalServer()">安全退出</button>
+                <button type="button" class="cfg-quota-btn" id="btn-import-patch" onclick="triggerImportPatchZip()">导入本地补丁包</button>
+                <input type="file" id="patch-zip-input" accept=".zip" class="hidden" onchange="importLocalPatchZip(this)" />
                 <button type="button" class="cfg-quota-btn primary" id="btn-check-update" onclick="checkDesktopUpdate(true)">检查更新</button>
               </div>
             </div>
-            <div style="font-size:12px;color:var(--text-muted);">更新仅替换程序本体，独立数据目录中的会议记录与设置永久保留。</div>
+            <div style="font-size:12px;color:var(--text-muted);">支持在线 1MB 轻量热更新与离线补丁包（.zip）导入，仅替换程序代码，个人数据与 API Key 永久保留。</div>
           </div>
           <div id="sys-diag-card" class="sys-diag-card">
             <div class="cfg-label-row" style="margin-bottom:8px;">

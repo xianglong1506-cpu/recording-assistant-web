@@ -1344,6 +1344,15 @@ function _fillConfigFormFromProfile(prof) {
   }
   const proofreadEl = document.getElementById('cfg-asr-proofread');
   if (proofreadEl) proofreadEl.checked = appConfig.asr_proofread !== false;
+  const netModeEl = document.getElementById('cfg-network-mode');
+  const proxyUrlEl = document.getElementById('cfg-proxy-url');
+  if (netModeEl) {
+    netModeEl.value = ['auto', 'direct', 'proxy'].includes(appConfig.network_mode) ? appConfig.network_mode : 'auto';
+  }
+  if (proxyUrlEl) {
+    proxyUrlEl.value = appConfig.proxy_url || '';
+    proxyUrlEl.classList.toggle('hidden', !netModeEl || netModeEl.value !== 'proxy');
+  }
 
   const resEl = document.getElementById('cfg-test-result');
   resEl.textContent = '';
@@ -1431,6 +1440,14 @@ function applyProviderPreset(val) {
   fetchModelQuota();
 }
 
+function onNetworkModeChange() {
+  const netModeEl = document.getElementById('cfg-network-mode');
+  const proxyUrlEl = document.getElementById('cfg-proxy-url');
+  if (proxyUrlEl) {
+    proxyUrlEl.classList.toggle('hidden', !netModeEl || netModeEl.value !== 'proxy');
+  }
+}
+
 async function testApiConfig() {
   const resEl = document.getElementById('cfg-test-result');
   const btn = document.getElementById('btn-cfg-test');
@@ -1443,6 +1460,8 @@ async function testApiConfig() {
       base_url: document.getElementById('cfg-baseurl').value.trim(),
       api_key: document.getElementById('cfg-apikey').value.trim(),
       model: _resolveSelectedModel(),
+      network_mode: document.getElementById('cfg-network-mode')?.value || 'auto',
+      proxy_url: (document.getElementById('cfg-proxy-url')?.value || '').trim(),
     };
     const res = await fetch('/api/config/test', {
       method: 'POST',
@@ -1453,7 +1472,8 @@ async function testApiConfig() {
     if (res.ok && data.ok) {
       resEl.className = 'cfg-test-result ok';
       const ms = typeof data.latency_ms === 'number' ? ` · 耗时 ${data.latency_ms}ms` : '';
-      resEl.textContent = `连接成功${ms} · 模型 ${data.model || body.model} 响应正常`;
+      const directNote = data.retried_direct ? '（已自动绕过系统代理直连）' : '';
+      resEl.textContent = `连接成功${ms} · 模型 ${data.model || body.model} 响应正常${directNote}`;
       fetchModelQuota();
       if (!remoteModelsCache[_getRemoteCacheKey(body.provider)]) {
         fetchRemoteModels(true);
@@ -1512,6 +1532,8 @@ async function saveApiConfig() {
         .map(s => s.trim())
         .filter(Boolean),
       asr_proofread: document.getElementById('cfg-asr-proofread') ? Boolean(document.getElementById('cfg-asr-proofread').checked) : true,
+      network_mode: document.getElementById('cfg-network-mode')?.value || 'auto',
+      proxy_url: (document.getElementById('cfg-proxy-url')?.value || '').trim(),
     }),
   });
   await loadConfig();
@@ -7223,6 +7245,41 @@ async function installDesktopUpdate() {
   } catch (e) {
     showToast('更新失败：' + e.message, 4000);
     if (btn) { btn.disabled = false; btn.textContent = '立即更新并重启'; }
+  }
+}
+
+function triggerImportPatchZip() {
+  const input = document.getElementById('patch-zip-input');
+  if (input) {
+    input.value = '';
+    input.click();
+  }
+}
+
+async function importLocalPatchZip(inputEl) {
+  const file = inputEl && inputEl.files && inputEl.files[0];
+  if (!file) return;
+  const btn = document.getElementById('btn-import-patch');
+  if (btn) { btn.disabled = true; btn.textContent = '正在导入补丁...'; }
+  try {
+    const fd = new FormData();
+    fd.append('file', file);
+    const res = await fetch('/api/web-update/import-patch', { method: 'POST', body: fd });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      throw new Error(data.detail || '导入补丁失败');
+    }
+    showToast(data.message || '补丁导入成功，正在重启...', 4500);
+    if (data.restarting) {
+      if (btn) btn.textContent = '正在自动重启...';
+      _waitForWebServerAndReload();
+    } else if (btn) {
+      btn.disabled = false;
+      btn.textContent = '导入本地补丁包';
+    }
+  } catch (e) {
+    showToast('补丁导入失败：' + e.message, 4500);
+    if (btn) { btn.disabled = false; btn.textContent = '导入本地补丁包'; }
   }
 }
 

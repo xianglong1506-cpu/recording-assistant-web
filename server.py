@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import gzip
 import html
 import html as html_lib
 import io
@@ -25,11 +26,13 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 import wave
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
@@ -59,7 +62,7 @@ except ImportError:
 # Paths & Environment
 # ---------------------------------------------------------------------------
 APP_NAME = "录音分析助手"
-APP_VERSION = "1.0.5"
+APP_VERSION = "1.0.6"
 BASE_DIR = Path(__file__).resolve().parent
 BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", BASE_DIR)) if getattr(sys, "frozen", False) else BASE_DIR
 STATIC_DIR = BUNDLE_DIR / "static"
@@ -1117,6 +1120,8 @@ def load_config() -> Dict[str, Any]:
         "analysis_depth": "standard",
         "glossary": list(DEFAULT_GLOSSARY),
         "asr_proofread": True,
+        "network_mode": "auto",
+        "proxy_url": "",
         "model_profiles": [],
         "active_profile_id": "",
     }
@@ -1240,7 +1245,7 @@ def _win_no_window_kwargs() -> Dict[str, Any]:
 def get_audio_duration(audio_path: Path) -> float:
     try:
         cmd = [FFMPEG_BIN, "-i", str(audio_path)]
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30, **_win_no_window_kwargs())
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, **_win_no_window_kwargs())
         m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", proc.stderr)
         if m:
             return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
@@ -1263,7 +1268,7 @@ def convert_to_wav16k(src_path: Path, dst_wav: Path) -> None:
         "wav",
         str(dst_wav),
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600, **_win_no_window_kwargs())
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600, **_win_no_window_kwargs())
     if proc.returncode != 0:
         raise RuntimeError(f"ffmpeg 转码失败: {proc.stderr[-300:]}")
 
@@ -1788,6 +1793,186 @@ def _resolve_task_cfg(cfg: Optional[Dict[str, Any]] = None, task_kind: str = "pr
     return base
 
 
+_DEFAULT_HTTP_UA = f"RecordingAnalysisAssistant/{APP_VERSION} (OpenAI-Compatible-Client)"
+
+
+def _get_network_settings(cfg: Optional[Dict[str, Any]] = None) -> tuple[str, str]:
+    c = cfg if isinstance(cfg, dict) else load_config()
+    mode = str(c.get("network_mode") or "auto").strip().lower()
+    if mode not in ("auto", "direct", "proxy"):
+        mode = "auto"
+    proxy_url = str(c.get("proxy_url") or "").strip()
+    return mode, proxy_url
+
+
+def _has_system_proxy() -> bool:
+    try:
+        proxies = urllib.request.getproxies()
+        return bool(proxies and any(str(v).strip() for v in proxies.values()))
+    except Exception:
+        return False
+
+
+def _build_http_opener(mode: str, proxy_url: str = "", force_direct: bool = False) -> urllib.request.OpenerDirector:
+    if force_direct or mode == "direct":
+        return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    if mode == "proxy" and proxy_url:
+        return urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url}))
+    return urllib.request.build_opener()
+
+
+def _decode_http_body(resp: Any, raw: bytes) -> str:
+    if not raw:
+        return ""
+    enc = ""
+    try:
+        hdrs = getattr(resp, "headers", None)
+        if hdrs is not None:
+            enc = str(hdrs.get("Content-Encoding") or "").strip().lower()
+    except Exception:
+        enc = ""
+    data = raw
+    if enc == "gzip" or (not enc and len(raw) >= 2 and raw[0] == 0x1F and raw[1] == 0x8B):
+        try:
+            data = gzip.decompress(raw)
+        except Exception:
+            data = raw
+    elif enc == "deflate":
+        try:
+            data = zlib.decompress(raw)
+        except Exception:
+            try:
+                data = zlib.decompress(raw, -zlib.MAX_WBITS)
+            except Exception:
+                data = raw
+    return data.decode("utf-8", errors="replace")
+
+
+def _format_non_json_error(url: str, status: int, content_type: str, text: str, used_proxy: bool) -> str:
+    host = urllib.parse.urlparse(url).netloc or url[:60]
+    cleaned = re.sub(r"\s+", " ", (text or "")).strip()
+    preview = cleaned[:120] if cleaned else "（空响应体）"
+    via = "经系统代理" if used_proxy else "直连"
+    ct = content_type or "未知类型"
+    return (
+        f"接口 {host} 返回了非 JSON 内容（HTTP {status}，{ct}，{via}，内容预览：{preview}）。"
+        "常见原因：公司内网/Windows 系统代理拦截，或 Base URL 填写有误；可在「设置 → 备份与系统」切换为「强制直连」后重试。"
+    )
+
+
+def _http_request_json(
+    url: str,
+    *,
+    method: str = "POST",
+    headers: Optional[Dict[str, str]] = None,
+    data: Optional[bytes] = None,
+    timeout: float = 30.0,
+    cfg: Optional[Dict[str, Any]] = None,
+) -> tuple[int, Any, bool]:
+    """Unified JSON HTTP helper with gzip decompression, User-Agent, clear non-JSON diagnostics,
+    and automatic proxy->direct fallback on Windows/corporate networks when network_mode == 'auto'."""
+    req_headers: Dict[str, str] = {
+        "User-Agent": _DEFAULT_HTTP_UA,
+        "Accept": "application/json",
+        "Accept-Encoding": "gzip, identity",
+    }
+    if headers:
+        req_headers.update(headers)
+
+    mode, proxy_url = _get_network_settings(cfg)
+    is_local = ("127.0.0.1" in url or "localhost" in url)
+    effective_mode = "direct" if is_local else mode
+    sys_proxy_active = (not is_local) and (effective_mode == "auto") and _has_system_proxy()
+
+    def _run_once(force_direct: bool) -> tuple[int, Any]:
+        opener = _build_http_opener(effective_mode, proxy_url, force_direct=force_direct)
+        req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
+        with opener.open(req, timeout=timeout) as resp:
+            status = int(getattr(resp, "status", 200) or 200)
+            ct = str(resp.headers.get("Content-Type") or "").strip() if getattr(resp, "headers", None) else ""
+            text = _decode_http_body(resp, resp.read())
+        stripped = text.strip()
+        if not stripped:
+            raise ValueError(_format_non_json_error(url, status, ct, text, used_proxy=(not force_direct and sys_proxy_active)))
+        try:
+            return status, json.loads(stripped)
+        except json.JSONDecodeError as je:
+            raise ValueError(_format_non_json_error(url, status, ct, text, used_proxy=(not force_direct and sys_proxy_active))) from je
+
+    try:
+        st, parsed = _run_once(force_direct=False)
+        return st, parsed, False
+    except urllib.error.HTTPError as he:
+        if sys_proxy_active and he.code in (407, 502, 503, 504):
+            try:
+                st, parsed = _run_once(force_direct=True)
+                return st, parsed, True
+            except Exception:
+                pass
+        raise
+    except (ValueError, urllib.error.URLError, TimeoutError, ConnectionError, OSError):
+        if sys_proxy_active:
+            try:
+                st, parsed = _run_once(force_direct=True)
+                return st, parsed, True
+            except Exception:
+                pass
+        raise
+
+
+def _http_open_stream(
+    url: str,
+    *,
+    headers: Optional[Dict[str, str]] = None,
+    data: Optional[bytes] = None,
+    timeout: float = 120.0,
+    cfg: Optional[Dict[str, Any]] = None,
+) -> Any:
+    """Unified streaming HTTP opener (SSE) with User-Agent, identity encoding,
+    and automatic proxy->direct fallback when system proxy intercepts or fails."""
+    req_headers: Dict[str, str] = {
+        "User-Agent": _DEFAULT_HTTP_UA,
+        "Accept-Encoding": "identity",
+    }
+    if headers:
+        req_headers.update(headers)
+
+    mode, proxy_url = _get_network_settings(cfg)
+    is_local = ("127.0.0.1" in url or "localhost" in url)
+    effective_mode = "direct" if is_local else mode
+    sys_proxy_active = (not is_local) and (effective_mode == "auto") and _has_system_proxy()
+
+    def _open_once(force_direct: bool) -> Any:
+        opener = _build_http_opener(effective_mode, proxy_url, force_direct=force_direct)
+        req = urllib.request.Request(url, data=data, headers=req_headers, method="POST")
+        return opener.open(req, timeout=timeout)
+
+    try:
+        resp = _open_once(force_direct=False)
+        ct = str(resp.headers.get("Content-Type") or "").lower() if getattr(resp, "headers", None) else ""
+        if sys_proxy_active and "text/html" in ct:
+            try:
+                resp.close()
+            except Exception:
+                pass
+            return _open_once(force_direct=True)
+        return resp
+    except urllib.error.HTTPError as he:
+        if sys_proxy_active and he.code in (407, 502, 503, 504):
+            try:
+                return _open_once(force_direct=True)
+            except Exception:
+                pass
+        raise
+    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError):
+        if sys_proxy_active:
+            try:
+                return _open_once(force_direct=True)
+            except Exception:
+                pass
+        raise
+
+
 def call_llm(
     messages: List[Dict[str, str]],
     cfg: Optional[Dict[str, Any]] = None,
@@ -1833,14 +2018,14 @@ def call_llm(
             payload["response_format"] = {"type": "json_object"}
         _apply_thinking_controls(payload, model, base_url, use_thinking, effort_val)
 
-        req = urllib.request.Request(
+        _, body, _ = _http_request_json(
             url,
-            data=json.dumps(payload).encode("utf-8"),
-            headers=headers,
             method="POST",
+            headers=headers,
+            data=json.dumps(payload).encode("utf-8"),
+            timeout=req_timeout,
+            cfg=cfg,
         )
-        with urllib.request.urlopen(req, timeout=req_timeout) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
         usage = body.get("usage") if isinstance(body, dict) else None
         if isinstance(usage, dict):
             _record_llm_usage(
@@ -1970,13 +2155,13 @@ def call_llm_stream(
     req_timeout = 120 if (not _is_reason or _tmode == "disabled") else 240
     while True:
         try:
-            req = urllib.request.Request(
+            resp = _http_open_stream(
                 url,
-                data=json.dumps(payload).encode("utf-8"),
                 headers=headers,
-                method="POST",
+                data=json.dumps(payload).encode("utf-8"),
+                timeout=req_timeout,
+                cfg=cfg,
             )
-            resp = urllib.request.urlopen(req, timeout=req_timeout)
             break
         except urllib.error.HTTPError as e:
             err_body = e.read().decode("utf-8", errors="ignore")
@@ -3056,18 +3241,17 @@ def _transcribe_wav_chunk_cloud(asr_cfg: Dict[str, str], chunk_path: Path) -> st
 
     retry_delays = (1.5, 3.0, 5.0)
     for attempt in range(len(retry_delays) + 1):
-        req = urllib.request.Request(
-            asr_cfg["url"],
-            data=body,
-            headers={
-                "Content-Type": f"multipart/form-data; boundary={boundary}",
-                "Authorization": f"Bearer {asr_cfg['api_key']}",
-            },
-            method="POST",
-        )
         try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                res = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            _, res, _ = _http_request_json(
+                asr_cfg["url"],
+                method="POST",
+                headers={
+                    "Content-Type": f"multipart/form-data; boundary={boundary}",
+                    "Authorization": f"Bearer {asr_cfg['api_key']}",
+                },
+                data=body,
+                timeout=60,
+            )
             usage = res.get("usage") if isinstance(res, dict) else None
             if isinstance(usage, dict):
                 _record_llm_usage(
@@ -3139,6 +3323,8 @@ def _detect_silence_midpoints(wav_path: Path) -> List[float]:
             ],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=90,
             **_win_no_window_kwargs(),
         )
@@ -3265,6 +3451,8 @@ def transcribe_audio_cloud_asr(
                 ],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 check=True,
                 timeout=60,
                 **_win_no_window_kwargs(),
@@ -3465,6 +3653,8 @@ def _compress_wav_to_m4a_bg(meeting_id: str, wav_audio_path: Path) -> None:
             [FFMPEG_BIN, "-y", "-i", str(wav_audio_path), "-c:a", "aac", "-b:a", "96k", str(m4a_path)],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=180,
             **_win_no_window_kwargs(),
         )
@@ -5200,6 +5390,8 @@ class ConfigUpdate(BaseModel):
     analysis_depth: Optional[str] = None
     glossary: Optional[List[str]] = None
     asr_proofread: Optional[bool] = None
+    network_mode: Optional[str] = None
+    proxy_url: Optional[str] = None
 
 
 class ModelProfileUpsert(BaseModel):
@@ -5362,6 +5554,11 @@ def api_save_config(body: ConfigUpdate):
         cfg["glossary"] = [str(t).strip() for t in body.glossary if str(t).strip()][:120]
     if body.asr_proofread is not None:
         cfg["asr_proofread"] = bool(body.asr_proofread)
+    if body.network_mode is not None:
+        nm = body.network_mode.strip().lower()
+        cfg["network_mode"] = nm if nm in ("auto", "direct", "proxy") else "auto"
+    if body.proxy_url is not None:
+        cfg["proxy_url"] = body.proxy_url.strip()
     save_config(cfg)
     return {
         "ok": True,
@@ -5375,6 +5572,10 @@ def api_save_config(body: ConfigUpdate):
 @app.post("/api/config/test")
 def api_test_config(body: ConfigUpdate):
     cfg = load_config()
+    if body.network_mode is not None:
+        cfg["network_mode"] = body.network_mode.strip().lower()
+    if body.proxy_url is not None:
+        cfg["proxy_url"] = body.proxy_url.strip()
     prov = (body.provider or cfg.get("provider") or "zhipu").strip()
     burl = (body.base_url or "").strip()
     if not burl and prov in PROVIDER_PRESETS:
@@ -5401,26 +5602,41 @@ def api_test_config(body: ConfigUpdate):
 
     ml = mdl.lower()
     is_reasoning = any(k in ml for k in ("glm-5", "glm-4.7", "glm-4.6", "glm-4.5", "glm-z1", "deepseek-r1", "reasoner", "qwq", "o1", "o3"))
-    payload = {
+    payload: Dict[str, Any] = {
         "model": mdl,
         "messages": [{"role": "user", "content": "hi"}],
         "temperature": 0.0,
-        "max_tokens": 256 if is_reasoning else 16,
+        "max_tokens": 64 if is_reasoning else 16,
     }
+    if is_reasoning and ("bigmodel.cn" in burl.lower() or ml.startswith("glm-")):
+        payload["thinking"] = {"type": "disabled"}
     t0 = time.time()
     try:
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(payload).encode("utf-8"),
-            headers=headers,
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            http_status = int(getattr(resp, "status", 200) or 200)
-            raw_body = resp.read().decode("utf-8", errors="replace")
+        try:
+            http_status, data, retried_direct = _http_request_json(
+                url,
+                method="POST",
+                headers=headers,
+                data=json.dumps(payload).encode("utf-8"),
+                timeout=30,
+                cfg=cfg,
+            )
+        except urllib.error.HTTPError as e1:
+            if "thinking" in payload and e1.code in (400, 422):
+                payload.pop("thinking", None)
+                payload["max_tokens"] = 256
+                http_status, data, retried_direct = _http_request_json(
+                    url,
+                    method="POST",
+                    headers=headers,
+                    data=json.dumps(payload).encode("utf-8"),
+                    timeout=30,
+                    cfg=cfg,
+                )
+            else:
+                raise
         latency_ms = int((time.time() - t0) * 1000)
-        data = json.loads(raw_body)
-        msg = ((data.get("choices") or [{}])[0].get("message") or {})
+        msg = ((data.get("choices") or [{}])[0].get("message") or {}) if isinstance(data, dict) else {}
         reply_txt = (msg.get("content") or msg.get("reasoning_content") or "OK").strip()[:80]
         return {
             "ok": True,
@@ -5428,12 +5644,13 @@ def api_test_config(body: ConfigUpdate):
             "latency_ms": latency_ms,
             "model": mdl,
             "reply": reply_txt,
+            "retried_direct": retried_direct,
         }
     except urllib.error.HTTPError as e:
         latency_ms = int((time.time() - t0) * 1000)
         err_body = ""
         try:
-            err_body = e.read().decode("utf-8", errors="replace")[:260]
+            err_body = _decode_http_body(e, e.read())[:260]
         except Exception:
             pass
         return JSONResponse(
@@ -5482,6 +5699,10 @@ def api_set_auto_model(body: AutoModelUpdate):
 def api_fetch_provider_models(body: ConfigUpdate):
     """Fetch available model IDs from any OpenAI-compatible provider via GET {base_url}/models."""
     cfg = load_config()
+    if body.network_mode is not None:
+        cfg["network_mode"] = body.network_mode.strip().lower()
+    if body.proxy_url is not None:
+        cfg["proxy_url"] = body.proxy_url.strip()
     prov = (body.provider or cfg.get("provider") or "zhipu").strip()
     burl = (body.base_url or "").strip()
     if not burl and prov in PROVIDER_PRESETS:
@@ -5514,10 +5735,7 @@ def api_fetch_provider_models(body: ConfigUpdate):
         headers["Authorization"] = f"Bearer {ak}"
 
     try:
-        req = urllib.request.Request(url, headers=headers, method="GET")
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            raw_body = resp.read().decode("utf-8", errors="replace")
-        data = json.loads(raw_body)
+        _, data, _ = _http_request_json(url, method="GET", headers=headers, timeout=15, cfg=cfg)
         raw_items = data.get("data") if isinstance(data, dict) else (data if isinstance(data, list) else [])
         if not raw_items and isinstance(data, dict) and isinstance(data.get("models"), list):
             raw_items = data.get("models")
@@ -5629,13 +5847,13 @@ def _query_live_provider_balance(provider: str, base_url: str, api_key: str, mod
 
     if prov == "deepseek" or "deepseek" in base_low:
         try:
-            req = urllib.request.Request(
+            _, data, _ = _http_request_json(
                 _HTTPS + "api.deepseek.com/user/balance",
-                headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"},
                 method="GET",
+                headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"},
+                timeout=10,
+                cfg=cfg,
             )
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
             infos = data.get("balance_infos") or []
             if infos:
                 parts = []
@@ -5659,13 +5877,13 @@ def _query_live_provider_balance(provider: str, base_url: str, api_key: str, mod
 
     if prov == "kimi" or "moonshot" in base_low:
         try:
-            req = urllib.request.Request(
+            _, data, _ = _http_request_json(
                 _HTTPS + "api.moonshot.cn/v1/users/me/balance",
-                headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"},
                 method="GET",
+                headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"},
+                timeout=10,
+                cfg=cfg,
             )
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
             d = data.get("data") or {}
             avail = float(d.get("available_balance") or 0)
             cash = float(d.get("cash_balance") or 0)
@@ -9345,9 +9563,14 @@ def _extract_image_caption_vlm(image_bytes: bytes, mime_type: str, context_title
         ],
     }
     try:
-        req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
-        with urllib.request.urlopen(req, timeout=35) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
+        _, body, _ = _http_request_json(
+            url,
+            method="POST",
+            headers=headers,
+            data=json.dumps(payload).encode("utf-8"),
+            timeout=35,
+            cfg=cfg,
+        )
         usage = body.get("usage") if isinstance(body, dict) else None
         if isinstance(usage, dict):
             _record_llm_usage(

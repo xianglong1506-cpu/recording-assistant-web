@@ -1262,7 +1262,7 @@ mark.search-hit.current {
             <li><strong>Windows 推荐安装版</strong>：下载 <code>RecordingAssistant-Setup.exe</code> 后双击安装（无需管理员权限），装完自动在桌面与开始菜单生成图标并立即打开独立应用窗口；升级或卸载均保留个人数据。</li>
             <li><strong>Windows 免安装绿色版</strong>：下载 <code>RecordingAssistant-Windows.zip</code> 后右键选择「全部解压缩」，双击根目录带图标的 <span class="ui-chip">录音分析助手.exe</span> 即可运行（首次会自动在桌面生成快捷方式）。<em>若弹出「Windows 已保护你的电脑」，点击「更多信息 → 仍要运行」即可。</em></li>
             <li><strong>Mac 一键使用</strong>：下载 <code>RecordingAssistant-Mac.zip</code> 解压后仅有一个自包含 <span class="ui-chip">录音助手.app</span>，直接拖入「应用程序」即可（首次运行如遇拦截，右键 → 打开）。个人数据自动保存在 <code>~/Library/Application Support/录音分析助手/data</code>。</li>
-            <li><strong>左上角版本更新</strong>：左上角「录音助手」旁展示当前版本号（如 <span class="ui-chip">v1.0.5</span>）；有新版时胶囊会亮起红点提示，点击即可一键热更新并保留全部本地记录。</li>
+            <li><strong>左上角版本与双通道补丁更新</strong>：左上角「录音助手」旁展示当前版本号（如 <span class="ui-chip">v1.0.6</span>）；有新版时胶囊会亮起红点提示，点击即可在线拉取 ~1MB 代码补丁热更新；若处于内网无法连接 GitHub，也可在「设置 → 备份与系统」点击「导入本地补丁包」上传 <code>RecordingAssistant-Patch-*.zip</code> 一键离线升级，个人数据与 API Key 永久保留。</li>
           </ul>
 
           <h2 id="sec-layout" data-outline-sub="三栏工作台布局导览">三栏工作台布局导览</h2>
@@ -1371,7 +1371,7 @@ mark.search-hit.current {
             <li><strong>零门槛双模型自动分工</strong>：只需填写 1 把 API Key，系统自动完成「主模型 + 极速辅助模型」配对（例如智谱主用 <code>GLM-5.3-Flash</code> 时，摘要/待办/导图 JSON 提取、ASR 术语校对与日常问答自动走 <code>glm-4-flash</code>，且任一模型限流或超时自动双向兜底），整场生成从数分钟压缩到约 30–60 秒；也可在「提速与词库」页签手动改绑快速辅助模型。</li>
             <li><strong>「标准 / 深度」两档思考切换</strong>：纪要工具栏新增 <span class="ui-chip">标准 / 深度</span> 开关（默认「标准」，对推理模型关闭长思考以实现 20–40 秒快出纪要；遇到复杂长调研需要深挖逻辑时，可切到「深度」再重跑）。</li>
             <li><strong>一键切换与用量统计</strong>：点击左下角模型胶囊或协作区底部模型按钮即可秒切模型；「模型与额度」页签可实时查看各模型今日及累计调用次数与 Token 消耗。</li>
-            <li><strong>专业词库、备份与安全重启</strong>：「提速与词库」支持自定义财务/行业专业词库与转写后智能校对开关；「备份与系统」提供全库 ZIP 备份、本机运行状态一键自检、安全重启服务与安全退出。</li>
+            <li><strong>专业词库、网络模式、备份与安全重启</strong>：「提速与词库」支持自定义财务/行业专业词库与转写后智能校对开关；「备份与系统」支持「网络与代理模式」（默认代理异常时自动绕过系统代理直连，彻底解决 Windows 办公电脑内网/代理拦截报错）、全库 ZIP 备份、离线补丁包导入、本机运行状态一键自检、安全重启服务与安全退出。</li>
           </ul>
         </section>
 
